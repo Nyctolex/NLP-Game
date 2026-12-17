@@ -4,11 +4,11 @@ import { Lamp, TypeBadge } from "./Icons";
 import { holes } from "../lib/game";
 
 const DEMO = [
-  { w: "desert", pick: false },
+  { w: "desert", pick: false, type: "neutral" },
   { w: "wave", pick: 0, type: "blue" },
-  { w: "piano", pick: false },
-  { w: "candle", pick: false },
-  { w: "harbor", pick: false },
+  { w: "piano", pick: false, type: "red" },
+  { w: "candle", pick: false, type: "bomb" },
+  { w: "harbor", pick: false, type: "red" },
   { w: "ship", pick: 1, type: "blue" },
 ];
 
@@ -23,11 +23,12 @@ function MachineDemo() {
           <span className="demo-num">2</span>
         </span>
       </div>
-      <div className="demo-tray" aria-hidden="true">
+      <div className="demo-tray keyed" aria-hidden="true">
         {DEMO.map((c) => (
           <div key={c.w} className={`card demo-card ${c.pick !== false ? `demo-pick t-${c.type}` : "is-hidden"}`} style={{ "--k": c.pick === false ? 0 : c.pick }}>
             <span className="card-inner">
               <span className="face front">
+                <TypeBadge type={c.type} />
                 <span className="holes">
                   {holes(c.w).map((on, j) => (
                     <i key={j} className={on ? "on" : ""} />
@@ -37,7 +38,9 @@ function MachineDemo() {
               </span>
               {c.pick !== false && (
                 <span className="face back">
-                  <TypeBadge type={c.type} />
+                  <span className="stamp">
+                    <TypeBadge type={c.type} />
+                  </span>
                   <span className="card-word">{c.w}</span>
                 </span>
               )}
