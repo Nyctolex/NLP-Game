@@ -1,40 +1,56 @@
 import React from "react";
-import { TypeIcon } from "./Icons";
-import { TYPE_LABEL } from "../lib/game";
+import { TypeBadge } from "./Icons";
+import { holes, TYPE_LABEL } from "../lib/game";
+
+const lengthClass = (w) => (w.length > 11 ? "xlong" : w.length > 8 ? "long" : "");
 
 /**
- * The 5x5 word grid. Unrevealed cards are neutral slate; revealed cards fill with their
- * type colour and carry a shape + label (not colour alone). `fresh` maps the words the
- * computer just guessed to their reveal order, for a staggered reveal animation.
+ * The 5x5 tray of punch cards. Unrevealed cards are ivory card stock; revealed cards flip
+ * over to a stamped face in their type's colour, with a pattern and a corner badge.
+ * `seq` is the Machine's reveal sequence (which pick is being scanned, how many flipped).
+ * `keyed` shows every card's owner badge (the key): every human sees it, only the Machine
+ * guesses blind. `compact` is the phone layout.
  */
-export default function Board({ board, fresh, onCard }) {
-  if (!board) return <div className="board board-loading">Dealing…</div>;
+export default function Board({ board, seq, onCard, keyed = false, compact = false, thinking = false }) {
+  if (!board) return <div className="board board-loading">Dealing the cards…</div>;
+  const cls = ["board", compact ? "compact" : "", keyed ? "keyed" : "", thinking ? "thinking" : ""].join(" ");
   return (
-    <div className="board" role="grid" aria-label="Board">
-      {board.cards.map((c) => {
-        const order = fresh?.get(c.w);
-        const cls = [
-          "card",
-          c.revealed ? `revealed t-${c.type}` : "hidden",
-          order !== undefined ? "fresh" : "",
-          c.w.length > 10 ? "xlong" : c.w.length > 9 ? "long" : "",
-        ].join(" ");
+    <div className={cls} role="grid" aria-label={keyed ? "Board with the key" : "Board"}>
+      {board.cards.map((c, i) => {
+        const order = seq?.fresh?.get(c.w);
+        const fresh = order !== undefined;
+        const scan = fresh && seq.scanning === order;
+        const flip = fresh && c.revealed && order < seq.flipped;
+        const label = c.revealed ? `${c.w}, ${TYPE_LABEL[c.type]}` : keyed ? `${c.w} (${TYPE_LABEL[c.type]})` : c.w;
         return (
           <button
             key={c.w}
             type="button"
-            className={cls}
-            style={order !== undefined ? { "--d": `${order * 650}ms` } : undefined}
+            className={["card", c.revealed ? `is-revealed t-${c.type}` : "is-hidden", keyed ? `k-${c.type}` : "", scan ? "scan" : "", flip ? "flip" : "", lengthClass(c.w)].join(" ")}
+            style={{ "--i": i, "--len": Math.max(c.w.length, 5) }}
             onClick={() => onCard?.(c)}
-            aria-label={c.revealed ? `${c.w}, ${TYPE_LABEL[c.type]}` : c.w}
+            aria-label={label}
           >
-            {c.revealed && (
-              <span className="card-tag">
-                <TypeIcon type={c.type} />
-                {TYPE_LABEL[c.type]}
+            <span className="card-inner">
+              <span className="face front">
+                {keyed && <TypeBadge type={c.type} />}
+                <span className="holes" aria-hidden="true">
+                  {holes(c.w).map((on, j) => (
+                    <i key={j} className={on ? "on" : ""} />
+                  ))}
+                </span>
+                <span className="card-word">{c.w}</span>
               </span>
-            )}
-            <span className="card-word">{c.w}</span>
+              {c.revealed && (
+                <span className="face back">
+                  <span className="stamp">
+                    <TypeBadge type={c.type} />
+                    <span className="card-tag">{TYPE_LABEL[c.type]}</span>
+                  </span>
+                  <span className="card-word">{c.w}</span>
+                </span>
+              )}
+            </span>
           </button>
         );
       })}

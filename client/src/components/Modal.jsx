@@ -1,4 +1,5 @@
 import React, { useEffect } from "react";
+import { TypeBadge } from "./Icons";
 
 export default function Modal({ open, onClose, title, children, className = "", back = false }) {
   useEffect(() => {
@@ -29,22 +30,40 @@ export default function Modal({ open, onClose, title, children, className = "", 
 export function Rules() {
   return (
     <div className="rules">
-      <p>
-        Two teams, <b className="ink-red">Red</b> and <b className="ink-blue">Blue</b>, take turns giving the <b>computer</b> a
-        one-word clue and a number.
-      </p>
-      <p>
-        The computer reveals that many cards: the unrevealed words closest in meaning to the clue (GloVe word vectors). Then the
-        turn passes to the other team.
-      </p>
-      <p>
-        Each team has a <b>representative</b> with a phone (scan the team's code on the big screen). Only they type their team's
-        clue, and only on their turn. The rest of the team talks it over looking at the big screen.
-      </p>
-      <p>
-        Get all of your team's words revealed first. Steer the computer away from the other team's words, and above all from the{" "}
-        <b>assassin</b>: revealing it loses the game.
-      </p>
+      <ol className="rules-steps">
+        <li>
+          <b>Two teams, two phones.</b> <span className="ink-red">Red</span> and <span className="ink-blue">Blue</span> each pick a
+          representative, who scans their team's code on the big screen. Every card carries a badge with its owner: everyone
+          in the room sees it, only the Machine guesses blind.
+        </li>
+        <li>
+          <b>Send a clue.</b> On your turn, talk it over, then your representative sends the Machine one word and a number.
+        </li>
+        <li>
+          <b>The other team approves.</b> Their representative rejects a clue that's too close to a word on the board (the same
+          root, or part of a word). A rejected team keeps its turn and sends a different word. The host can decide for a team
+          without a phone.
+        </li>
+        <li>
+          <b>The Machine guesses.</b> It flips that many cards, the words closest in meaning to the clue (GloVe word vectors), one
+          by one. Then the turn passes.
+        </li>
+      </ol>
+      <p>Reveal all of your team's words first. Steer the Machine away from the other team's words, and above all from the assassin: flipping it loses the game.</p>
+      <ul className="rules-legend" aria-label="Card badges">
+        <li>
+          <TypeBadge type="red" /> Red team
+        </li>
+        <li>
+          <TypeBadge type="blue" /> Blue team
+        </li>
+        <li>
+          <TypeBadge type="neutral" /> Neutral
+        </li>
+        <li>
+          <TypeBadge type="bomb" /> Assassin
+        </li>
+      </ul>
     </div>
   );
 }

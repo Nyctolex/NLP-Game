@@ -1,21 +1,25 @@
 import React, { useState } from "react";
+import Board from "./Board";
 import ClueForm from "./ClueForm";
-import KeyMap from "./KeyMap";
 import JoinPanel from "./JoinPanel";
 import HostControls from "./HostControls";
 import Modal, { Rules } from "./Modal";
 import { AllGames } from "./Nav";
-import { TypeIcon } from "./Icons";
-import { endReason, other, TEAM_NAME, wordsLeft } from "../lib/game";
+import { TypeBadge, TypeIcon } from "./Icons";
+import { endReason, other, pendingClue, rejectedClue, TEAM_NAME, wordsLeft } from "../lib/game";
+import { useRevealSequence } from "../lib/reveal";
+import { buzz, useChange, useCountUp } from "../lib/motion";
 
 function PhoneScores({ state }) {
+  const r = useCountUp(state.scores.red);
+  const b = useCountUp(state.scores.blue);
   return (
-    <div className="rep-score" aria-label="Score">
-      <span className="ink-red">
-        <TypeIcon type="red" /> {state.scores.red}
+    <div className="phone-score" aria-label={`Games won: Red ${state.scores.red}, Blue ${state.scores.blue}`}>
+      <span className={`ps ps-red ${r.pop ? "pop" : ""}`}>
+        <TypeIcon type="red" /> {r.shown}
       </span>
-      <span className="ink-blue">
-        <TypeIcon type="blue" /> {state.scores.blue}
+      <span className={`ps ps-blue ${b.pop ? "pop" : ""}`}>
+        <TypeIcon type="blue" /> {b.shown}
       </span>
     </div>
   );
@@ -26,11 +30,13 @@ function PhoneLast({ board }) {
   if (!last) return null;
   const type = (w) => board.cards.find((c) => c.w === w)?.type;
   return (
-    <section className="rep-last">
-      <span className={`ink-${last.team}`}>{TEAM_NAME[last.team]}</span> “{last.word}” {last.num} →{" "}
+    <section className="phone-last" aria-label="Last clue">
+      <span className={`ink-${last.team} phone-last-clue`}>
+        <TypeIcon type={last.team} /> {last.word} <span className="num">{last.num}</span>
+      </span>
       {last.guesses.map((w) => (
-        <span key={w} className={`mini-guess g-${type(w)}`}>
-          <TypeIcon type={type(w)} />
+        <span key={w} className="mini-pick">
+          <TypeBadge type={type(w)} />
           {w}
         </span>
       ))}
@@ -38,7 +44,7 @@ function PhoneLast({ board }) {
   );
 }
 
-/** Host extras on a phone: controls, join codes drawer and the tutorial. */
+/** Host extras on a phone: controls, join codes and the tutorial. */
 function HostExtras({ code, room, onBigScreen }) {
   const [codes, setCodes] = useState(false);
   const [rules, setRules] = useState(false);
@@ -53,57 +59,129 @@ function HostExtras({ code, room, onBigScreen }) {
   );
 }
 
-/** Phone of a team representative: one-handed clue entry in the team's colours. */
+/** Approve / Reject the other team's pending clue (big, docked at the bottom). */
+function ApproveDock({ pending, send }) {
+  const [sent, setSent] = useState(null);
+  const busy = sent === pending.at;
+  const act = (t) => {
+    if (send({ t, turn: pending.turn })) {
+      setSent(pending.at);
+      buzz(15);
+    }
+  };
+  return (
+    <div className="judge-dock">
+      <button className="btn submit approve" type="button" disabled={busy} onClick={() => act("approve")}>
+        Approve “{pending.word}”
+      </button>
+      <button className="btn ghost submit reject" type="button" disabled={busy} onClick={() => act("reject")}>
+        Reject: too close to a board word
+      </button>
+    </div>
+  );
+}
+
+/** Phone of a team representative: the keyed board and one-handed clue entry, in the team's colours. */
 export default function RepPhone({ code, room, onBigScreen }) {
   const { state, send, lastError } = room;
   const team = state.you.rep;
-  const b = state.board;
-  const myTurn = b && !b.ended && b.turn === team;
+  const { view: b } = useRevealSequence(state.board);
+  const live = b && !b.ended && !b.revealing;
+  const p = live ? pendingClue(state) : null;
+  const rej = live ? rejectedClue(state) : null;
+  const myTurn = live && b.turn === team;
+  const mine = p && p.team === team;
+  const judging = p && p.team !== team;
+
+  useChange(myTurn && !p, (on) => on && buzz([20, 40, 20]));
+  useChange(judging ? p.at : null, (at) => at && buzz([30, 50, 30]));
+
+  let status;
+  if (!b) status = <div className="status-big">Dealing…</div>;
+  else if (b.ended)
+    status = (
+      <>
+        <div className="status-big">{b.winner === team ? "You won!" : `${TEAM_NAME[b.winner]} wins`}</div>
+        <div className="status-sub">
+          {endReason(b)} {state.you.host ? "Start the next one below." : "The host starts the next game."}
+        </div>
+      </>
+    );
+  else if (b.revealing) status = <div className="status-big">The Machine is guessing…</div>;
+  else if (mine)
+    status = (
+      <>
+        <div className="status-big">Waiting for {TEAM_NAME[other(team)]} to approve</div>
+        <div className="status-sub">
+          You sent <b className="clue-chip">{p.word}</b> for {p.num}.
+        </div>
+      </>
+    );
+  else if (judging)
+    status = (
+      <>
+        <div className="status-big">
+          {TEAM_NAME[p.team]} proposes <span className="clue-chip">{p.word}</span> <span className="num">{p.num}</span>
+        </div>
+        <div className="status-sub">Approve it unless it's too close to a word on the board: the same root, or part of a word.</div>
+      </>
+    );
+  else if (myTurn)
+    status = rej ? (
+      <>
+        <div className="status-big">Rejected by {rej.by === "host" ? "the host" : TEAM_NAME[rej.by]}</div>
+        <div className="status-sub">“{rej.word}” was too close. Send a different word. You keep your turn.</div>
+      </>
+    ) : (
+      <>
+        <div className="status-big">Your turn</div>
+        <div className="status-sub">{wordsLeft(b, team)} of your words left. Give the Machine a clue.</div>
+      </>
+    );
+  else
+    status = (
+      <>
+        <div className="status-big">Waiting for {TEAM_NAME[other(team)]}…</div>
+        <div className="status-sub">{wordsLeft(b, team)} of your words left.</div>
+      </>
+    );
 
   return (
-    <div className={`rep-phone p-${team}`}>
+    <div className={`phone p-${team} ${myTurn || judging ? "has-dock" : ""}`}>
       <div className="phone-nav">
         <AllGames live />
         {state.you.host && <span className="chip">Host</span>}
       </div>
-      <header className="rep-top">
-        <div className="rep-who">
-          <TypeIcon type={team} />
-          <div>
-            <div className="rep-role">{TEAM_NAME[team]} representative</div>
-            <div className="rep-room">Room {code}</div>
-          </div>
+      <header className="phone-plate">
+        <TypeBadge type={team} />
+        <div className="phone-who">
+          <div className="phone-role">{TEAM_NAME[team]} representative</div>
+          <div className="phone-room">Room {code}</div>
         </div>
         <PhoneScores state={state} />
       </header>
 
-      <section className={`rep-status-card ${myTurn ? "go" : ""}`} aria-live="polite">
-        {!b ? (
-          "Dealing…"
-        ) : b.ended ? (
-          <>
-            <div className="status-big">{b.winner === team ? "You won!" : `${TEAM_NAME[b.winner]} wins`}</div>
-            <div className="status-sub">
-              {endReason(b)} {state.you.host ? "Start the next one below." : "The host starts the next game."}
-            </div>
-          </>
-        ) : myTurn ? (
-          <>
-            <div className="status-big">Your turn</div>
-            <div className="status-sub">{wordsLeft(b, team)} of your words left. Give the computer a clue.</div>
-          </>
-        ) : (
-          <>
-            <div className="status-big">Waiting for {TEAM_NAME[other(team)]}…</div>
-            <div className="status-sub">{wordsLeft(b, team)} of your words left.</div>
-          </>
-        )}
+      <section className={`phone-status ${myTurn ? "go" : ""} ${rej && myTurn ? "rejected" : ""} ${judging ? "judge" : ""}`} aria-live="polite">
+        {status}
       </section>
 
-      {myTurn && <ClueForm board={b} send={send} lastError={lastError} big />}
+      <section className="phone-board" aria-label="The key">
+        <h2 className="phone-h">The board. Badges show whose word is whose.</h2>
+        <Board board={b} keyed compact />
+      </section>
       <PhoneLast board={b} />
-      <KeyMap board={b} words title="Key (only for you)" />
       {state.you.host && <HostExtras code={code} room={room} onBigScreen={onBigScreen} />}
+
+      {myTurn && !p && (
+        <div className="dock">
+          <ClueForm board={state.board} send={send} lastError={lastError} resetKey={state.rejected?.at} big />
+        </div>
+      )}
+      {judging && (
+        <div className="dock">
+          <ApproveDock pending={p} send={send} />
+        </div>
+      )}
     </div>
   );
 }
@@ -111,33 +189,42 @@ export default function RepPhone({ code, room, onBigScreen }) {
 /** The host's phone (not a representative): game status, fallback clue entry, controls. */
 export function HostPhone({ code, room, onBigScreen }) {
   const { state, send, lastError } = room;
-  const b = state.board;
+  const { view: b } = useRevealSequence(state.board);
+  const live = b && !b.ended && !b.revealing;
+  const p = live ? pendingClue(state) : null;
   const rep = b ? state.reps[b.turn] : null;
-  const fallback = b && !b.ended && !rep?.connected;
+  const fallback = live && !p && !rep?.connected;
 
   return (
-    <div className="rep-phone p-host">
+    <div className={`phone p-host ${fallback ? "has-dock" : ""}`}>
       <div className="phone-nav">
         <AllGames live />
         <span className="chip">Host</span>
       </div>
-      <header className="rep-top">
-        <div className="rep-who">
-          <div>
-            <div className="rep-role">Codenames</div>
-            <div className="rep-room">Room {code}</div>
-          </div>
+      <header className="phone-plate">
+        <div className="phone-who">
+          <div className="phone-role">Codenames vs The Machine</div>
+          <div className="phone-room">Room {code}</div>
         </div>
         <PhoneScores state={state} />
       </header>
 
-      <section className={`rep-status-card ${b && !b.ended ? `c-${b.turn}` : ""}`} aria-live="polite">
+      <section className={`phone-status ${b && !b.ended ? `sc-${b.turn}` : ""}`} aria-live="polite">
         {!b ? (
-          "Dealing…"
+          <div className="status-big">Dealing…</div>
         ) : b.ended ? (
           <>
             <div className="status-big">{TEAM_NAME[b.winner]} wins!</div>
             <div className="status-sub">{endReason(b)}</div>
+          </>
+        ) : b.revealing ? (
+          <div className="status-big">The Machine is guessing…</div>
+        ) : p ? (
+          <>
+            <div className="status-big">
+              {TEAM_NAME[p.team]} proposes <span className="clue-chip">{p.word}</span> <span className="num">{p.num}</span>
+            </div>
+            <div className="status-sub">Waiting for {TEAM_NAME[other(p.team)]} to approve. You can decide for them below.</div>
           </>
         ) : (
           <>
@@ -146,17 +233,25 @@ export function HostPhone({ code, room, onBigScreen }) {
             </div>
             <div className="status-sub">
               {rep?.connected
-                ? `Waiting for ${rep.name || `the ${TEAM_NAME[b.turn]} representative`} to send a clue…`
-                : `${TEAM_NAME[b.turn]} has no representative online: type their clue here.`}
+                ? `Waiting for ${rep.name || `the ${TEAM_NAME[b.turn]} representative`} to send a clue.`
+                : `${TEAM_NAME[b.turn]} has no representative online: type their clue below.`}
             </div>
           </>
         )}
       </section>
 
-      {fallback && <ClueForm board={b} send={send} lastError={lastError} big label={`Association (for ${TEAM_NAME[b.turn]})`} />}
-      <PhoneLast board={b} />
       <HostExtras code={code} room={room} onBigScreen={onBigScreen} />
-      <KeyMap board={b} words title="Key" />
+      <section className="phone-board" aria-label="The key">
+        <h2 className="phone-h">The key</h2>
+        <Board board={b} keyed compact />
+      </section>
+      <PhoneLast board={b} />
+
+      {fallback && (
+        <div className="dock">
+          <ClueForm board={state.board} send={send} lastError={lastError} resetKey={state.rejected?.at} big label={`Association (for ${TEAM_NAME[b.turn]})`} />
+        </div>
+      )}
     </div>
   );
 }

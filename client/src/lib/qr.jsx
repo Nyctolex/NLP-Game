@@ -17,7 +17,7 @@ export function QrCode({ text, label, className = "" }) {
   return (
     <svg className={`qr ${className}`} viewBox={`-3 -3 ${n + 6} ${n + 6}`} role="img" aria-label={label} shapeRendering="crispEdges">
       <rect x="-3" y="-3" width={n + 6} height={n + 6} rx="2" fill="#fff" />
-      <path d={d} fill="#14111b" />
+      <path d={d} fill="#0c1d23" />
     </svg>
   );
 }

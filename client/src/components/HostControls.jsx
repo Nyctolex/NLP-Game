@@ -1,19 +1,21 @@
 import React from "react";
-import { TypeIcon } from "./Icons";
+import { TypeBadge } from "./Icons";
+import { JudgeButtons } from "./Display";
 import { TEAM_NAME } from "../lib/game";
 
-/** Host controls for phones: game buttons + representative status / replace. */
+/** Host controls for phones: approve/reject a pending clue, game buttons, representatives. */
 export default function HostControls({ code, room, onCodes, onRules, onBigScreen }) {
   const { state, send } = room;
   return (
     <section className="host-controls" aria-label="Host controls">
-      <div className="host-title">Host controls</div>
+      <h2 className="host-title">Host controls</h2>
+      <JudgeButtons state={state} send={send} compact />
       <div className="host-reps">
         {["red", "blue"].map((t) => {
           const r = state.reps[t];
           return (
             <div key={t} className={`host-rep hr-${t}`}>
-              <TypeIcon type={t} />
+              <TypeBadge type={t} />
               <span className="host-rep-name">
                 {TEAM_NAME[t]}: {r ? `${r.name || "representative"}${r.connected ? "" : " (offline)"}` : "no representative"}
               </span>

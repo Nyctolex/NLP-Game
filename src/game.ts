@@ -1,4 +1,4 @@
-// Pure Codenames-vs-the-computer rules (ported from the legacy React App.js).
+// Pure Codenames-vs-The-Machine rules (ported from the legacy React App.js).
 import { boardColours, type CardType, type DeckEntry, type Team } from "./deck";
 import { cosine, rankClosest, vecFromBase64 } from "./vectors";
 
@@ -49,7 +49,7 @@ export function clueError(board: Board, word: string, num: number): string | nul
 }
 
 /**
- * The computer guesses: rank unrevealed cards by cosine similarity to the clue and
+ * The Machine guesses: rank unrevealed cards by cosine similarity to the clue and
  * reveal the `num` closest, best first (legacy behaviour reveals all of them). A bomb
  * ends the game immediately; otherwise the turn passes to the other team.
  */

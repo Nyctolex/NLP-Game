@@ -4,8 +4,11 @@ import RepPhone, { HostPhone } from "./components/RepPhone";
 import { AllGames, useNarrow } from "./components/Nav";
 import RepClaim from "./components/RepClaim";
 import Landing from "./components/Landing";
+import { Lamp } from "./components/Icons";
 import { useRoom } from "./lib/useRoom";
 import { clearFragment, repFragment } from "./lib/game";
+import "@fontsource-variable/archivo/wdth.css";
+import "@fontsource-variable/doto/index.css";
 import "./styles.css";
 
 function roomCodeFromPath() {
@@ -25,9 +28,10 @@ function Message({ title, children }) {
         <AllGames />
       </header>
       <main className="message">
+        <Lamp state="off" className="message-lamp" />
         <h1>{title}</h1>
         <p className="lead">{children}</p>
-        <a className="btn" href="/codenames/">
+        <a className="btn big" href="/codenames/">
           Codenames home
         </a>
       </main>

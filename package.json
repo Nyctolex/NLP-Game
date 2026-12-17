@@ -2,7 +2,7 @@
   "name": "nlp-game",
   "private": true,
   "version": "2.0.0",
-  "description": "Codenames vs the computer (GloVe word associations) on Cloudflare Workers, with shared rooms",
+  "description": "Codenames vs The Machine (GloVe word associations) on Cloudflare Workers, with shared rooms",
   "type": "module",
   "scripts": {
     "dev:client": "vite",
@@ -13,6 +13,8 @@
     "deploy": "npm run build && wrangler deploy"
   },
   "dependencies": {
+    "@fontsource-variable/archivo": "5.3.1",
+    "@fontsource-variable/doto": "5.3.1",
     "jose": "6.2.19",
     "qrcode-generator": "2.0.4",
     "react": "18.3.1",

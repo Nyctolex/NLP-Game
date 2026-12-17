@@ -5,8 +5,9 @@
 <img alt="React" src="https://img.shields.io/badge/React-18-blue?logo=react&style=flat-square">
 </p>
 
-Let's play Codenames vs the computer using KNN, NLP and word vectors.
-The players split into two teams, and each team has to make the computer guess their secret words.
+**Codenames vs The Machine**: a party word game against a word-vector AI (KNN, NLP and GloVe
+word vectors). The players split into two teams, and each team has to make the Machine guess
+their secret words. Beat the Machine to all of your words, and keep it off the assassin.
 
 **Play:** https://play.thealexden.com/codenames/
 
@@ -20,22 +21,34 @@ One **big screen** (TV or laptop) shows the game to everyone, and each team has 
 1. The host opens the room on the big screen (see Rooms below). It shows two QR codes,
    **Red rep** and **Blue rep**, plus a smaller **Scan to watch** code.
 2. Each team picks a representative, who scans their team's code. No account is needed and
-   the name is optional. That phone now shows the team's controls and the key (which words
-   are whose), like a spymaster.
+   the name is optional. That phone now shows the team's controls and the board.
 3. On your team's turn, talk it over looking at the big screen. Your representative types a
-   one-word clue for the **computer** and a number (Association / Number of words with
-   association), then presses **Submit**. Only the representative of the team whose turn it
-   is can submit.
-4. The computer finds the unrevealed words closest in meaning to the clue (cosine
-   similarity of GloVe word vectors, i.e. K nearest neighbours) and reveals that many, one
-   after another on the big screen. Then the turn passes to the other team.
-5. A team wins when all of its words are revealed. Revealing the **assassin** loses the game
+   one-word clue for **the Machine** and a number (Association / Number of words with
+   association), then presses **Send clue**. Only the representative of the team whose turn
+   it is can send one.
+4. **The other team approves the clue.** The TV shows "Red proposes NO: waiting for Blue to
+   approve", and Blue's representative gets **Approve** and **Reject** on their phone. Reject
+   a clue that is too close to a word on the board (the same root, e.g. "run" for "running",
+   or part of a word, e.g. "no" for "knowledge"). There is no automatic stem check: the
+   opponents judge. A rejected team keeps its turn and sends a different word (the TV shows a
+   short "Rejected by Blue" band). The host can approve or reject from their controls, for
+   example while the other representative is offline. If the host typed the clue (fallback)
+   and the other team has no connected representative, it plays at once, since the host is
+   the only judge in the room then; otherwise a clue always waits for the other team's
+   representative or the host.
+5. The Machine finds the unrevealed words closest in meaning to the clue (cosine similarity
+   of GloVe word vectors, i.e. K nearest neighbours) and flips that many, one after another
+   on the big screen. Then the turn passes to the other team.
+6. A team wins when all of its words are revealed. Revealing the **assassin** loses the game
    for the team whose clue hit it.
 
-Card colours: **red** and **blue** for the teams, **beige** for neutral, **black** for the
-assassin. Revealed cards also carry a shape and a label (diamond, circle, ring, cross), so
-the board never relies on colour alone. Click a card on the big screen to see its WordNet
-definitions.
+Every human in the room sees the key; only the Machine guesses blind. So every card, on the
+TV and on the phones, carries a corner badge with its owner: **red ◆** and **blue ●** for
+the teams, **beige ○** for neutral and **black ✕** for the assassin (the shapes keep it
+readable without colour). The TV sidebar has a one-line legend. A revealed card flips over to
+a face in its colour with a pattern. Click a card on the big screen to see its WordNet
+definitions. The look (a 1960s machine room: punch cards, a reading tray, the Machine's
+lamp) is described in [client/DESIGN.md](client/DESIGN.md).
 
 Every game is SFW: the deck is filtered offline (see Data pipeline) and there is no NSFW
 option.
@@ -62,7 +75,10 @@ option.
   big screen. No account or nickname is needed.
 * **Server rules:** representative clues are accepted only from the current team's
   representative and only on its turn; host controls only from the host; mirrors can only
-  receive. Every clue carries the turn id, so a double Submit is applied once.
+  receive. A clue becomes `pending` (stored in the Durable Object, so it survives refreshes)
+  until the other team's representative or the host sends `approve` or `reject`. Every
+  clue, approve and reject carries the turn id, so a double Submit is applied once and a
+  stale approve (after the turn moved on) is ignored.
 * **Refresh-safe:** the board, clue history, scores and representatives live in the room's
   Durable Object. The host is recognised by their portal session on every connection, so a
   host refresh restores everything. Phones and mirrors reconnect automatically (with a
@@ -87,7 +103,7 @@ src/index.ts       Worker: /codenames/api/* (room lookup, session check, WebSock
 src/room.ts        Room Durable Object (SQLite-backed): board, clue history, scores, team
                    representatives; host / representative / mirror roles; WebSocket
                    Hibernation API; alarm for the 15 min empty / 4 h closes
-src/game.ts        rules (deal colours, apply a clue, win/bomb)
+src/game.ts        rules (deal colours, apply a clue, win/bomb); clue approval lives in room.ts
 src/vectors.ts     int8 vector shards, cosine ranking (legacy get_k_nearest_neighbors)
 src/deck.ts        dealing 25 words from the precomputed deck
 src/auth.ts        portal session JWT (EdDSA via JWKS) and rooms API lookup
@@ -110,7 +126,7 @@ Platform contract with the portal at `play.thealexden.com`:
   (`POST /auth/refresh`, guarded per room in `sessionStorage`); a mirror that still isn't
   signed in shows "Are you the host? Sign in" (`/auth/login?return=/codenames/room/<CODE>`).
   On phone-size screens the host gets the phone view (status, fallback clue entry, host
-  controls, key) with a switch to the big-screen view. The host can also be a team
+  controls, approve/reject, the board with badges) with a switch to the big-screen view. The host can also be a team
   representative on the same phone.
 * The `global_fetch_strictly_public` compatibility flag makes same-zone fetches reach the
   portal Worker instead of the origin.
