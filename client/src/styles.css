@@ -725,6 +725,12 @@ body:has(.lobby) { overflow: hidden; }
 /* host controls (phones) */
 .host-controls { padding: 14px; border-radius: 18px; display: grid; gap: 12px; background: linear-gradient(180deg, var(--navy), var(--midnight)); box-shadow: 0 0 0 1.5px rgba(242, 193, 78, 0.5); }
 .host-title { margin: 0; font: 400 1.4rem/1 var(--bebas); letter-spacing: 0.05em; color: var(--gold); }
+.host-toggle { all: unset; box-sizing: border-box; width: 100%; display: flex; align-items: center; justify-content: space-between; gap: 10px; cursor: pointer; min-height: 32px; border-radius: 8px; }
+.host-chev { display: inline-block; font-size: 1.1rem; transform: rotate(-90deg); transition: transform 0.25s var(--ease); }
+.host-controls.open .host-chev { transform: none; }
+.host-controls:not(.open) { padding-block: 10px; }
+.host-body { display: grid; gap: 12px; }
+.host-body[hidden] { display: none; }
 .host-reps { display: grid; gap: 8px; }
 .host-rep { display: flex; align-items: center; gap: 10px; font-weight: 600; }
 .host-rep-name { flex: 1; }
@@ -855,6 +861,7 @@ body:has(.lobby) { overflow: hidden; }
   .eye-look { transition: transform 0.3s var(--ease); }
   .eye.mood-narrow .eye-look { animation: look 1.1s ease-in-out infinite; }
   .eye.mood-sly .eye-lid { animation: blink 6s 2s infinite; }
+  .host-controls.open .host-body { animation: host-open 0.3s var(--ease) both; }
   /* idle: the eye glances around the room every few seconds (translate, so it stacks with mood transforms) */
   .eye.mood-sly .eye-look { animation: glance 11s 1s ease-in-out infinite; }
   .eye.mood-alarm { animation: eye-shake 0.45s both; }
@@ -913,6 +920,7 @@ body:has(.lobby) { overflow: hidden; }
 @keyframes sway-a { from { transform: rotate(32deg); } to { transform: rotate(44deg); } }
 @keyframes sway-b { from { transform: rotate(-28deg); } to { transform: rotate(-40deg); } }
 @keyframes pulse-tag { 50% { box-shadow: 0 0 16px rgba(242, 193, 78, 0.9); } }
+@keyframes host-open { from { opacity: 0; transform: translateY(-8px); } }
 @keyframes glance {
   0%, 8% { translate: 0 0; }
   12%, 24% { translate: -14px 2px; }
