@@ -1,0 +1,37 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "codenames",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-11-01",
+  // Same-zone fetches (portal rooms API / JWKS) must go through the public path
+  // so they reach the portal Worker instead of the origin.
+  "compatibility_flags": ["global_fetch_strictly_public"],
+  "account_id": "eacd74473a478587804b66ca7df1208f",
+  "workers_dev": false,
+  "routes": [{ "pattern": "play.thealexden.com/codenames/*", "zone_name": "thealexden.com" }],
+  "assets": {
+    "directory": "dist",
+    "binding": "ASSETS",
+    "run_worker_first": ["/codenames/api/*"]
+  },
+  "durable_objects": { "bindings": [{ "name": "ROOMS", "class_name": "Room" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Room"] }],
+  "vars": {
+    "JWKS_URL": "https://play.thealexden.com/auth/jwks.json",
+    "ROOMS_API_BASE": "https://play.thealexden.com",
+    "PORTAL_ORIGIN": "https://play.thealexden.com"
+  },
+  "observability": { "enabled": true },
+  "env": {
+    // `wrangler dev --env local`: point at the local portal mock (scripts/mock-portal.mjs)
+    "local": {
+      "vars": {
+        "JWKS_URL": "http://127.0.0.1:18788/auth/jwks.json",
+        "ROOMS_API_BASE": "http://127.0.0.1:18788",
+        "PORTAL_ORIGIN": "http://127.0.0.1:18787"
+      },
+      "routes": [],
+      "durable_objects": { "bindings": [{ "name": "ROOMS", "class_name": "Room" }] }
+    }
+  }
+}

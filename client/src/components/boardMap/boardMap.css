@@ -26,7 +26,7 @@
     /* box-shadow: 1px 1px 10px 1px rgb(255, 0, 0);
     border-color: rgb(255, 0, 0);
     background-color: black; */
-    background-image: url('../../../public/images/ornamental-corners/green-frame.svg');
+    background-image: url('../../../assets/images/ornamental-corners/green-frame.svg');
     width:120px; height:120px;
     background-size:     100% 100%;
     background-repeat:   no-repeat;
@@ -39,7 +39,7 @@
     /* box-shadow: 1px 1px 10px 1px rgb(0, 0, 255);
     border-color: rgb(0, 0, 255); */
     
-    background-image: url('../../../public/images/ornamental-corners/blue-frame.svg');
+    background-image: url('../../../assets/images/ornamental-corners/blue-frame.svg');
     width:120px; height:120px;
     background-size:     100% 100%;
     background-repeat:   no-repeat;

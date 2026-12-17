@@ -1,0 +1,70 @@
+/* Room additions on top of the original styles. Team "red" keeps the original green palette. */
+.red-text { color: rgb(43, 255, 89); }
+.blue-text { color: rgb(120, 110, 255); }
+.spectator-text { color: #bbb; }
+
+.room-bar {
+  width: min(960px, 100%);
+  box-sizing: border-box;
+  margin: 8px auto 0;
+  padding: 8px 12px;
+  background: rgba(0, 0, 0, 0.45);
+  border-radius: 10px;
+  font-size: 15px;
+}
+.room-bar-row { display: flex; flex-wrap: wrap; gap: 10px 16px; align-items: center; justify-content: center; }
+.room-code { font-weight: bold; letter-spacing: 2px; }
+.score { font-weight: bold; }
+.players { margin-top: 8px; text-align: left; display: grid; gap: 4px; }
+.player-off { opacity: 0.45; }
+.host-controls { margin-top: 6px; display: flex; gap: 12px; flex-wrap: wrap; }
+.reclaim-req { background: rgba(255, 255, 255, 0.1); padding: 4px 8px; border-radius: 6px; }
+
+.link-button {
+  background: none; border: none; color: #9fd3ff; cursor: pointer; text-decoration: underline; font-size: inherit; padding: 2px 4px;
+}
+.link-button.danger { color: #ff8a8a; }
+.link-button:disabled { background: none; border: none; color: #777; text-decoration: none; }
+
+.reconnecting, .toast {
+  position: fixed; top: 0; left: 50%; transform: translateX(-50%); z-index: 10000;
+  padding: 6px 14px; border-radius: 0 0 10px 10px; font-size: 14px;
+}
+.reconnecting { background: #d9a400; color: #000; }
+.toast { top: 34px; background: #b33; color: #fff; border-radius: 10px; }
+
+.join-box { max-width: 420px; text-align: center; }
+.join-box .input-box { font-size: 18px; padding: 6px; }
+.team-pick { display: flex; gap: 14px; justify-content: center; margin: 10px 0; font-weight: bold; }
+.reclaim { margin-top: 10px; }
+.seat-button { margin: 4px; padding: 6px 10px; border-radius: 8px; border: 1px solid #555; background: #f6eedd; cursor: pointer; }
+
+.pending-clue { display: grid; justify-items: center; gap: 4px; padding: 6px; color: rgb(120, 90, 30); }
+.turn-label { font-weight: bold; padding-top: 4px; text-shadow: 0 0 2px #000; }
+.last-clue, .hint { font-size: 13px; color: #8a6d2f; padding: 2px 6px; }
+.rules { max-width: 520px; text-align: left; }
+
+.room-message { margin: 10vh auto; padding: 24px; max-width: 560px; background: rgba(0, 0, 0, 0.55); border-radius: 12px; }
+.room-message a { color: #9fd3ff; }
+.room-message .hint { color: #e9d7a8; }
+.button.wide { width: 180px; }
+
+/* Popups above framer-motion buttons (which create their own stacking contexts). */
+.popup { z-index: 1000; }
+.App { grid-template-columns: minmax(0, 1fr); }
+body { overflow-x: hidden; }
+
+/* The original layout targets desktops; make it usable on phones. */
+.form-container { min-width: 260px; height: auto; padding-bottom: 6px; }
+@media (max-width: 720px) {
+  .card-container { grid-gap: 6px; padding: 0 6px; box-sizing: border-box; }
+  .card { font-size: 12px; min-height: 48px; overflow-wrap: anywhere; min-width: 0; }
+  .card-container { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+  .room-bar { font-size: 13px; }
+  .room-bar-row { gap: 6px 10px; }
+  .game-bottom-container { flex-wrap: wrap; margin-top: 16px; }
+  .game-bottom-container > div { margin-left: 8px; margin-right: 8px; }
+  .form-container { width: 92%; }
+  .button { margin: 8px; }
+  .popup-inner { max-width: 88vw; padding: 36px 20px; box-sizing: border-box; }
+}

@@ -1,26 +1,26 @@
+@import url('https://fonts.googleapis.com/css2?family=Dancing+Script&display=swap');
 .App {
   display: grid;
   text-align: center;
   justify-items: center;
   color:#FFFFFF
 }
-@import url('https://fonts.googleapis.com/css2?family=Dancing+Script&display=swap');
 @font-face {
   font-family: VeniceBridge;
-  src: url('../public/fonts/venice_bridge/VeniceBridge.otf');
+  src: url('../assets/fonts/venice_bridge/VeniceBridge.otf');
 }
 @font-face {
   font-family: breamcatcher;
-  src: url('../public/fonts/breamcatcher/breamcatcher\ rg.otf');
+  src: url('../assets/fonts/breamcatcher/breamcatcher\ rg.otf');
 }
 
 @font-face {
   font-family: BLKCHCRY;
-  src: url('../public/fonts/blackchancery/BLKCHCRY.TTF');
+  src: url('../assets/fonts/blackchancery/BLKCHCRY.TTF');
 }
 body {
   /* font-family: BLKCHCRY; */
- background-image: url("../public/images/main-background-darken.png");
+ background-image: url("../assets/images/main-background-darken.png");
   background-color: #edffc2;}
 
 .game-bottom-container{

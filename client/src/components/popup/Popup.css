@@ -11,7 +11,7 @@
 }
 
 .popup-inner{
-    background-image: url('../../../public/images/label.png');
+    background-image: url('../../../assets/images/label.png');
     background-size:     100% 100%;
     background-repeat:   no-repeat;
     background-position:  right 50% bottom 60%;; 

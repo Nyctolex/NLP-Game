@@ -1,13 +1,13 @@
 
 .top-left-background{
-  background-image: url('../../../public/images/ornamental-corners/top-left.svg'), url('../../../public/images/ornamental-corners/bottom-right.svg');
+  background-image: url('../../../assets/images/ornamental-corners/top-left.svg'), url('../../../assets/images/ornamental-corners/bottom-right.svg');
   background-size:     100% 100%;
   background-repeat:   no-repeat, no-repeat;
   background-position:  right 24vh bottom 0%, right -24vh bottom 0%;
 }
 
 /* .top-right-background{
-  background-image: url('../../../public/images/ornamental-corners/top-left.svg');
+  background-image: url('../../../assets/images/ornamental-corners/top-left.svg');
   background-size:     100% 100%;
   background-repeat:   no-repeat;
   background-position:  right 100px bottom 0%;
@@ -71,7 +71,7 @@
 .input-box {
   color: #000000;
   text-align: center;
-  /* background-image: url('../../../public/frame.png'); */
+  /* background-image: url('../../../assets/frame.png'); */
   background-size: 110% 160%;
   background-repeat: no-repeat;
   background-position: right 50% bottom 60%;

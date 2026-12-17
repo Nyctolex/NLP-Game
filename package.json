@@ -1,0 +1,29 @@
+{
+  "name": "nlp-game",
+  "private": true,
+  "version": "2.0.0",
+  "description": "Codenames vs the computer (GloVe word associations) on Cloudflare Workers, with shared rooms",
+  "type": "module",
+  "scripts": {
+    "dev:client": "vite",
+    "build": "vite build && node scripts/copy-data.mjs",
+    "dev": "npm run build && wrangler dev",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit",
+    "deploy": "npm run build && wrangler deploy"
+  },
+  "dependencies": {
+    "framer-motion": "10.18.0",
+    "jose": "6.2.19",
+    "react": "18.3.1",
+    "react-dom": "18.3.1"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "5.20261129.1",
+    "@vitejs/plugin-react": "6.3.1",
+    "typescript": "5.9.3",
+    "vite": "8.4.4",
+    "vitest": "5.1.2",
+    "wrangler": "4.169.1"
+  }
+}
