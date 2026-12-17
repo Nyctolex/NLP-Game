@@ -1,6 +1,6 @@
 // Portal session (alexden_session cookie: EdDSA JWT, verified against the portal JWKS)
 // and room lookup against the portal rooms API.
-import { createRemoteJWKSet, jwtVerify, type JWTVerifyGetKey } from "jose";
+import { createRemoteJWKSet, decodeJwt, jwtVerify, type JWTVerifyGetKey } from "jose";
 
 export const ISSUER = "https://play.thealexden.com";
 export const AUDIENCE = "play";
@@ -46,6 +46,28 @@ export async function getSession(req: Request, keys: JWTVerifyGetKey): Promise<S
       name: typeof payload.name === "string" ? payload.name : undefined,
       roles,
     };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Sub of a cookie whose signature is valid but which has expired (null otherwise).
+ * Lets a room page send an expired host to /auth/refresh instead of silently demoting them.
+ */
+export async function getExpiredSub(req: Request, keys: JWTVerifyGetKey): Promise<string | null> {
+  const token = readCookie(req.headers.get("cookie"), COOKIE);
+  if (!token) return null;
+  try {
+    const { exp } = decodeJwt(token);
+    if (typeof exp !== "number" || exp * 1000 > Date.now()) return null;
+    const { payload } = await jwtVerify(token, keys, {
+      issuer: ISSUER,
+      audience: AUDIENCE,
+      algorithms: ["EdDSA", "Ed25519"],
+      currentDate: new Date((exp - 1) * 1000), // check the signature as of just before expiry
+    });
+    return typeof payload.sub === "string" ? payload.sub : null;
   } catch {
     return null;
   }

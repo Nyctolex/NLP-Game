@@ -68,3 +68,6 @@ body { overflow-x: hidden; }
   .button { margin: 8px; }
   .popup-inner { max-width: 88vw; padding: 36px 20px; box-sizing: border-box; }
 }
+.room-message a.landing-button { display: inline-block; width: 180px; box-sizing: border-box; color: #fff; text-decoration: none; font: 15px Arial, sans-serif; }
+.landing-join { display: flex; flex-wrap: wrap; justify-content: center; align-items: center; gap: 4px; }
+.landing-join .input-box { font-size: 18px; padding: 8px; width: 140px; text-transform: uppercase; }

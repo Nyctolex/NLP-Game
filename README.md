@@ -28,10 +28,12 @@ The players split into two teams, and each team has to make the computer guess t
 
 Everyone in a room sees the same board live.
 
-* **Host:** sign in on the portal (play.thealexden.com), click **Create room** on the
-  portal (or on `/codenames/`). You land on `/codenames/room/<CODE>`. Share the code.
-* **Guests:** open the portal's `/join` page, or `/codenames/room/<CODE>` directly. No
-  account needed, just a nickname and a team (Red, Blue or Watch).
+* **Host:** on `/codenames/`, click **Host a game**. This goes to the portal's
+  `/host/codenames`, which signs you in if needed and offers **Create room**. You land on
+  `/codenames/room/<CODE>`. Share the code.
+* **Guests:** click **Join with a code** on `/codenames/` (it goes to the portal's
+  `/join/<CODE>`), use the join box on the portal, or open `/codenames/room/<CODE>`
+  directly. No account is needed, just a nickname and a team (Red, Blue or Watch).
 * Anyone on the team whose turn it is can **propose** a clue. Any team mate (or the
   host) clicks **Send to computer**, or **Cancel**s it.
 * **Host controls** (Players panel): New board (keeps scores), Reset (scores to 0 and a new
@@ -44,7 +46,9 @@ Everyone in a room sees the same board live.
 * **New phone / cleared storage?** The join screen lists the room's disconnected seats.
   Tap yours to request it back and the host approves it.
 * The host is always recognised by their portal session, so a host refresh brings the
-  controls back and the board carries on.
+  controls back and the board carries on. If the host's session has expired, the room
+  page sends them to `/auth/refresh?return=<room path>` and brings them back. A signed-in
+  visitor who isn't the host plays as a normal guest.
 * Rooms are deleted after 12 hours without activity.
 
 ## Architecture

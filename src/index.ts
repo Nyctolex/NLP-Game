@@ -1,7 +1,7 @@
 // Worker entry: play.thealexden.com/codenames/*
 //  - static client + precomputed data are served by Workers static assets (wrangler.jsonc)
 //  - /codenames/api/* runs here first
-import { getSession, isHost, lookupRoom, remoteKeys, ROOM_CODE, type Fetcher, type Room as PortalRoom } from "./auth";
+import { getExpiredSub, getSession, isHost, lookupRoom, remoteKeys, ROOM_CODE, type Fetcher, type Room as PortalRoom } from "./auth";
 import { normaliseWord, rankClosest, VectorStore, type Vec, type VecMeta } from "./vectors";
 import { Room } from "./room";
 
@@ -100,7 +100,9 @@ export async function handleApi(req: Request, env: Env, url: URL): Promise<Respo
       return stub.fetch(new Request(`https://room/${code}/ws`, { headers }));
     }
     const info = (await (await stub.fetch(new Request(`https://room/${code}`, { headers }))).json()) as { ended: boolean };
-    return json({ code, host, signedIn: !!session, ended: info.ended });
+    // Signed-in non-hosts are unaffected; a host whose session expired is told to refresh it.
+    const hostSessionExpired = !session && (await getExpiredSub(req, remoteKeys(env.JWKS_URL))) === room.hostSub;
+    return json({ code, host, signedIn: !!session, hostSessionExpired, ended: info.ended });
   }
 
   return json({ error: "not found" }, 404);

@@ -36,6 +36,26 @@ function clearSeat(code) {
 
 const TERMINAL = new Set(["kicked", "ended", "notfound"]);
 
+/** Host whose portal session expired: refresh it and come back here. */
+function refreshHostSession() {
+  location.href = `/auth/refresh?return=${encodeURIComponent(location.pathname + location.search)}`;
+}
+
+/** GET room info. Returns "notfound" | "ended" | "refresh" | "ok" | "offline". */
+async function checkRoom(code) {
+  try {
+    const r = await fetch(`/codenames/api/rooms/${code}`, { credentials: "same-origin" });
+    if (r.status === 404) return "notfound";
+    if (!r.ok) return "offline";
+    const info = await r.json();
+    if (info.ended) return "ended";
+    if (info.hostSessionExpired) return "refresh";
+    return "ok";
+  } catch {
+    return "offline";
+  }
+}
+
 export function useRoom(code) {
   const [status, setStatus] = useState("connecting"); // connecting | open | reconnecting | kicked | ended | notfound | error
   const [state, setState] = useState(null);
@@ -46,6 +66,7 @@ export function useRoom(code) {
   const statusRef = useRef(status);
   const attempts = useRef(0);
   const timers = useRef({});
+  const hostCheck = useRef(false);
   statusRef.current = status;
 
   const send = useCallback((msg) => {
@@ -93,10 +114,18 @@ export function useRoom(code) {
         return;
       }
       switch (m.t) {
-        case "state":
+        case "state": {
+          // Our seat is the host's seat but this connection isn't host: the session
+          // cookie expired mid-game. Confirm with the server, then refresh it.
+          const mine = m.seats.find((x) => x.id === m.you.seatId);
+          if (mine && mine.host && !m.you.host && !hostCheck.current) {
+            hostCheck.current = true;
+            checkRoom(code).then((r) => r === "refresh" && refreshHostSession());
+          }
           setState(m);
           if (m.you.seatId) setNeedJoin(null);
           break;
+        }
         case "joined":
           saveSeat(code, { playerId: m.playerId, token: m.token, name: m.name });
           setNeedJoin(null);
@@ -143,15 +172,10 @@ export function useRoom(code) {
       const n = attempts.current++;
       const delay = Math.min(10000, 500 * 2 ** n) * (0.75 + Math.random() * 0.5);
       timers.current.retry = setTimeout(async () => {
-        // After a few failures, check whether the room still exists.
-        if (n >= 3) {
-          try {
-            const r = await fetch(`/codenames/api/rooms/${code}`, { credentials: "same-origin" });
-            if (r.status === 404) return setStatus("notfound");
-          } catch {
-            /* offline: keep trying */
-          }
-        }
+        // Re-check the room (gone? host session expired?) before reconnecting.
+        const r = await checkRoom(code);
+        if (r === "notfound" || r === "ended") return setStatus(r);
+        if (r === "refresh") return refreshHostSession();
         connect();
       }, delay);
     };
@@ -160,16 +184,11 @@ export function useRoom(code) {
   useEffect(() => {
     let cancelled = false;
     (async () => {
-      try {
-        const r = await fetch(`/codenames/api/rooms/${code}`, { credentials: "same-origin" });
-        if (cancelled) return;
-        if (r.status === 404) return setStatus("notfound");
-        const info = await r.json();
-        if (info.ended) return setStatus("ended");
-      } catch {
-        /* network hiccup: the socket will retry */
-      }
-      if (!cancelled) connect();
+      const r = await checkRoom(code);
+      if (cancelled) return;
+      if (r === "notfound" || r === "ended") return setStatus(r);
+      if (r === "refresh") return refreshHostSession();
+      connect();
     })();
     // Phones: wake from sleep / tab back in front / network change -> reconnect now.
     const wake = () => {

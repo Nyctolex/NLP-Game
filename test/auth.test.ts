@@ -79,3 +79,18 @@ describe("room lookup", () => {
     await expect(lookupRoom("ABCD", "https://p", portal(500).f)).rejects.toThrow();
   });
 });
+
+describe("expired host session", () => {
+  it("reports the sub of a validly signed but expired cookie only", async () => {
+    const { getExpiredSub } = await import("../src/auth");
+    const { privateKey, jwks } = await keys();
+    const other = await keys();
+    const expired = await sign(privateKey, {}, { exp: "-5m" });
+    expect(await getExpiredSub(req(`alexden_session=${expired}`), jwks)).toBe("user-1");
+    const live = await sign(privateKey, {});
+    expect(await getExpiredSub(req(`alexden_session=${live}`), jwks)).toBeNull();
+    const forged = await sign(other.privateKey, {}, { exp: "-5m" });
+    expect(await getExpiredSub(req(`alexden_session=${forged}`), jwks)).toBeNull();
+    expect(await getExpiredSub(req(), jwks)).toBeNull();
+  });
+});
