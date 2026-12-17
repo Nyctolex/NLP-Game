@@ -17,6 +17,8 @@ async function rep(room: Room, ctx: FakeCtx, host: { ws: { last: (t: string) => 
   return { ...c, cred: { team, id: r.id as string, secret: r.secret as string } };
 }
 const clue = (word: string, num: number, s: any) => ({ t: "clue", word, num, turn: s.board.turnId });
+const approve = (s: any) => ({ t: "approve", turn: s.board.turnId });
+const reject = (s: any) => ({ t: "reject", turn: s.board.turnId });
 /** Pick a clue word from the fixture whose top match is a card of the given team. */
 function clueFor(board: any, team: string): string {
   const byWord: Record<string, string> = { dog: "pet", cat: "pet", apple: "food", bread: "food", cheese: "food", car: "drive", truck: "drive", train: "drive", rain: "weather", snow: "weather", storm: "weather" };
@@ -253,6 +255,8 @@ describe("room durable object (display + team representatives)", () => {
       expect(h.ws.last("error").message).toMatch(/representative gives the clue/);
       expect(room.state.board!.clues).toHaveLength(0);
       await mine.send(clue(clueFor(s0.board, turn), 1, s0));
+      expect(room.state.board!.clues).toHaveLength(0); // waits for the other team
+      await theirs.send(approve(s0));
       const s1 = state(m.ws);
       expect(s1.board.clues).toHaveLength(1);
       expect(s1.board.clues[0].team).toBe(turn);
@@ -276,6 +280,9 @@ describe("room durable object (display + team representatives)", () => {
       const msg = clue(clueFor(s0.board, s0.board.turn), 1, s0);
       await Promise.all([r.send(msg), r.send(msg)]); // two taps racing
       await r.send(msg); // and a late retry
+      expect(room.state.pending).toMatchObject({ team: s0.board.turn, num: 1 });
+      await Promise.all([h.send(approve(s0)), h.send(approve(s0))]); // the host approves (no other rep), twice
+      await r.send(msg);
       expect(room.state.board!.clues).toHaveLength(1);
       expect(r.ws.sent.filter((x: any) => x.t === "error")).toEqual([]);
       await r.send({ t: "clue", word: "pet", num: 1 });
@@ -295,6 +302,7 @@ describe("room durable object (display + team representatives)", () => {
       expect(state(again.ws).you.rep).toBe(team);
       expect(state(h.ws).reps[team].connected).toBe(true);
       await again.send(clue(clueFor(s0.board, team), 1, s0));
+      await h.send(approve(s0));
       expect(room.state.board!.clues).toHaveLength(1);
       const thief = connect(room, ctx);
       await thief.send({ t: "hello", rep: { ...r.cred, secret: "guess" } });
@@ -340,7 +348,124 @@ describe("room durable object (display + team representatives)", () => {
       const r2 = await rep(room, ctx, h, team, "New");
       expect(state(h.ws).reps[team]).toEqual({ name: "New", connected: true });
       await r2.send(clue(clueFor(s1.board, team), 1, state(r2.ws)));
+      await h.send(approve(s1));
       expect(room.state.board!.clues).toHaveLength(1);
+    });
+  });
+
+  describe("clue approval by the other team", () => {
+    async function twoReps() {
+      const { room, ctx } = await makeRoom();
+      const h = await screen(room, ctx, true);
+      const red = await rep(room, ctx, h, "red", "Rae");
+      const blue = await rep(room, ctx, h, "blue", "Bo");
+      const m = await screen(room, ctx, false);
+      const s0 = state(h.ws);
+      const turn = s0.board.turn as "red" | "blue";
+      const [mine, theirs] = turn === "red" ? [red, blue] : [blue, red];
+      return { room, ctx, h, m, s0, turn, mine, theirs };
+    }
+
+    it("a rep's clue waits as pending (shown to every screen, without its vector); the other rep approves and it plays", async () => {
+      const { room, h, m, s0, turn, mine, theirs } = await twoReps();
+      const word = clueFor(s0.board, turn);
+      await mine.send(clue(word, 1, s0));
+      const p = state(m.ws);
+      expect(p.pending).toEqual({ team: turn, word, num: 1, turn: s0.board.turnId, at: expect.any(Number) });
+      expect(p.board.clues).toHaveLength(0);
+      expect(p.board.cards.filter((c: any) => c.revealed)).toHaveLength(0);
+      expect(room.state.pending!.v).toBeTruthy(); // stored for the approval, never sent
+      // the proposing rep and mirrors can't approve their own clue
+      await mine.send(approve(s0));
+      expect(mine.ws.last("error").message).toMatch(/approves/);
+      await m.send(approve(s0));
+      expect(m.ws.last("error").message).toBe(MIRROR_ERROR);
+      expect(room.state.board!.clues).toHaveLength(0);
+      await theirs.send(approve(s0));
+      const s1 = state(h.ws);
+      expect(s1.pending).toBeNull();
+      expect(s1.board.clues).toEqual([expect.objectContaining({ team: turn, word, num: 1 })]);
+      if (!s1.board.ended) expect(s1.board.turn).not.toBe(turn);
+    });
+
+    it("reject: the proposer keeps the turn, sees who rejected it, can't resend that word, and resubmits", async () => {
+      const { room, m, s0, turn, mine, theirs } = await twoReps();
+      await mine.send(clue("pet", 1, s0));
+      await mine.send(clue("food", 1, s0)); // a second clue while one is pending is refused
+      expect(mine.ws.last("error").message).toMatch(/waiting for/);
+      await theirs.send(reject(s0));
+      const r = state(m.ws);
+      expect(r.pending).toBeNull();
+      expect(r.rejected).toMatchObject({ team: turn, word: "pet", by: turn === "red" ? "blue" : "red", turn: s0.board.turnId });
+      expect(r.board.turn).toBe(turn); // the turn is not lost
+      expect(r.board.turnId).toBe(s0.board.turnId);
+      await theirs.send(approve(s0)); // nothing pending any more: ignored
+      expect(room.state.board!.clues).toHaveLength(0);
+      await mine.send(clue("pet", 1, r));
+      expect(mine.ws.last("error").message).toMatch(/rejected “pet”/);
+      await mine.send(clue("food", 2, r));
+      expect(state(m.ws).pending).toMatchObject({ word: "food", num: 2 });
+      expect(state(m.ws).rejected).toBeNull();
+      await theirs.send(approve(r));
+      expect(room.state.board!.clues).toEqual([expect.objectContaining({ word: "food", num: 2 })]);
+    });
+
+    it("host override: the host approves (or rejects) for an absent or offline rep", async () => {
+      const { room, ctx, h, s0, turn, mine, theirs } = await twoReps();
+      await drop(room, theirs.ws); // the judging rep's phone sleeps
+      await mine.send(clue("pet", 1, s0));
+      expect(room.state.pending).toMatchObject({ word: "pet" }); // still waits: the host decides
+      await h.send(reject(s0));
+      expect(room.state.rejected).toMatchObject({ word: "pet", by: "host" });
+      await mine.send(clue("food", 1, s0));
+      await h.send(approve(s0));
+      expect(room.state.pending).toBeNull();
+      expect(room.state.board!.clues).toEqual([expect.objectContaining({ team: turn, word: "food" })]);
+      // the pending clue survives a reload of the object (refresh-safe)
+      const s1 = state(h.ws);
+      if (s1.board.ended) return;
+      const back = connect(room, ctx);
+      await back.send({ t: "hello", rep: theirs.cred });
+      await back.send(clue(clueFor(s1.board, s1.board.turn), 1, s1));
+      expect(room.state.pending).toBeTruthy();
+      const { room: room2 } = await makeRoom(ctx);
+      expect(room2.state.pending).toEqual(room.state.pending);
+    });
+
+    it("a stale approve (after the turn changed) is ignored", async () => {
+      const { room, h, s0, turn, mine, theirs } = await twoReps();
+      await mine.send(clue(clueFor(s0.board, turn), 1, s0));
+      await theirs.send(approve(s0));
+      const s1 = state(h.ws);
+      expect(s1.board.clues).toHaveLength(1);
+      if (s1.board.ended) return;
+      // next turn: the other team proposes; the old approve (old turn id) arrives late
+      await theirs.send(clue(clueFor(s1.board, s1.board.turn), 1, s1));
+      expect(room.state.pending).toMatchObject({ turn: s1.board.turnId });
+      theirs.ws.clear();
+      await mine.send(approve(s0));
+      await h.send(approve(s0));
+      expect(room.state.pending).toMatchObject({ turn: s1.board.turnId }); // still pending
+      expect(room.state.board!.clues).toHaveLength(1);
+      expect(mine.ws.sent.filter((x: any) => x.t === "error")).toEqual([]);
+      // the fresh approve plays it
+      await mine.send(approve(s1));
+      expect(room.state.board!.clues).toHaveLength(2);
+    });
+
+    it("the host's own clue plays at once when the other team has no connected rep; a new board clears a pending clue", async () => {
+      const { room, ctx } = await makeRoom();
+      const h = await screen(room, ctx, true);
+      const s0 = state(h.ws);
+      await h.send(clue(clueFor(s0.board, s0.board.turn), 1, s0));
+      expect(room.state.board!.clues).toHaveLength(1);
+      await h.send({ t: "new-board" });
+      const s1 = state(h.ws);
+      await rep(room, ctx, h, s1.board.turn === "red" ? "blue" : "red"); // the judging team has a rep now
+      await h.send(clue(clueFor(s1.board, s1.board.turn), 1, s1));
+      expect(room.state.pending).toBeTruthy(); // so even the host's clue waits for them
+      await h.send({ t: "new-board" });
+      expect(state(h.ws).pending).toBeNull();
     });
   });
 

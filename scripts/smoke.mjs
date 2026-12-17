@@ -51,7 +51,7 @@ mirror.send({ t: "new-board" });
 ok(/read-only/.test((await mirror.next(t("error"))).message), "mirror's new-board is refused");
 
 if (hostToken) {
-  // 2. host gives a clue; the computer reveals at once; the mirror sees it live
+  // 2. host gives a clue; the Machine reveals at once; the mirror sees it live
   let h = client("host", hostToken);
   await h.opened;
   h.send({ t: "hello" });
@@ -69,7 +69,7 @@ if (hostToken) {
   let m = await h.next((x) => x.t === "error" || (x.t === "state" && x.board.clues.length > before));
   if (m.t === "error") { h.send({ t: "clue", word: "water", num: 1, turn: hs.board.turnId }); m = await h.next((x) => x.t === "state" && x.board.clues.length > before); }
   const c = m.board.clues.at(-1);
-  ok(c.guesses.length >= 1, `computer guessed "${c.guesses}" for "${c.word}" (${Date.now() - t0} ms round trip)`);
+  ok(c.guesses.length >= 1, `the Machine guessed "${c.guesses}" for "${c.word}" (${Date.now() - t0} ms round trip)`);
   const ms = await mirror.next((x) => x.t === "state" && x.board.id === m.board.id && x.board.clues.length > before);
   ok(JSON.stringify(ms.board) === JSON.stringify(m.board), "mirror sees the same board live");
 
@@ -94,6 +94,9 @@ if (hostToken) {
     ok(/representative gives the clue/.test((await h.next(t("error"))).message), "host can't override a connected representative");
     rep.send({ t: "clue", word: "water", num: 1, turn: rs.board.turnId });
     rep.send({ t: "clue", word: "water", num: 1, turn: rs.board.turnId }); // double tap
+    const pend = await h.next((x) => x.t === "state" && x.pending?.word === "water");
+    ok(pend.board.clues.length === rs.board.clues.length, "representative's clue waits for approval");
+    h.send({ t: "approve", turn: rs.board.turnId }); // no rep for the other team: the host approves
     m = await h.next((x) => x.t === "state" && x.board.clues.length === rs.board.clues.length + 1);
     await sleep(500);
     const most = Math.max(...[m, ...h.drain().filter((x) => x.t === "state")].map((x) => (x.board.id === m.board.id ? x.board.clues.length : 0)));

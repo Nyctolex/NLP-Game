@@ -10,9 +10,14 @@
 //    secret the phone keeps in localStorage, so refresh/sleep restores rep rights.
 //    Only the current team's representative submits the clue (the host can submit as a
 //    fallback while that team has no connected representative).
+//    A submitted clue is not played straight away: it waits as `pending` until the other
+//    team's representative approves it (or rejects it as too close to a board word, e.g.
+//    the same root). The host may approve or reject for them. A clue the host typed while
+//    the other team has no connected representative is played at once (the host is the
+//    only judge in the room then). Rejecting doesn't cost the turn.
 //  - mirror: everyone else. Read-only: they receive state, every action is refused.
 import { dealWords, type DeckMeta, type Team } from "./deck";
-import { applyClue, clueError, newBoard, type Board } from "./game";
+import { applyClue, clueError, newBoard, other, type Board } from "./game";
 import { normaliseWord, vecToBase64, VectorStore, type VecMeta } from "./vectors";
 
 /** Hard cap: every room closes 4 h after it was created (same as the portal), active or not. */
@@ -24,6 +29,10 @@ export const MAX_NAME = 24;
 export const TEAMS: Team[] = ["red", "blue"];
 
 export interface Rep { id: string; name: string; secretHash: string; joinedAt: number }
+/** A clue waiting for the other team's approval (`v` = the clue word's vector, base64 int8). */
+export interface PendingClue { team: Team; word: string; num: number; v: string; turn: string; at: number }
+/** The last rejected clue of the current turn (shown to the proposing team). */
+export interface RejectedClue { team: Team; word: string; num: number; by: Team | "host"; turn: string; at: number }
 export interface RoomState {
   v: 2;
   code: string;
@@ -31,6 +40,9 @@ export interface RoomState {
   boardNo: number;
   scores: { red: number; blue: number };
   reps: Record<Team, Rep | null>;
+  /** The submitted clue waiting for approval, if any (refresh-safe: it lives in storage). */
+  pending: PendingClue | null;
+  rejected: RejectedClue | null;
   /** Per-team join tokens behind the display's QR codes (null until the host asks). */
   joinTokens: Record<Team, string | null>;
   lastActivity: number;
@@ -73,7 +85,7 @@ export interface RoomCtx {
 const OPEN = 1;
 const freshState = (code = ""): RoomState => ({
   v: 2, code, board: null, boardNo: 0, scores: { red: 0, blue: 0 },
-  reps: { red: null, blue: null }, joinTokens: { red: null, blue: null }, lastActivity: Date.now(),
+  reps: { red: null, blue: null }, pending: null, rejected: null, joinTokens: { red: null, blue: null }, lastActivity: Date.now(),
   emptySince: null, roomCreated: "", openedAt: Date.now(), ended: false,
 });
 
@@ -90,6 +102,8 @@ function loadState(raw: (Partial<RoomState> & { v?: number }) | undefined): Room
   s.openedAt = raw.openedAt ?? s.lastActivity;
   if (raw.reps) s.reps = raw.reps;
   if (raw.joinTokens) s.joinTokens = raw.joinTokens;
+  s.pending = raw.pending ?? null;
+  s.rejected = raw.rejected ?? null;
   if (raw.board) {
     const { pending: _p, ...board } = raw.board as Board & { pending?: unknown };
     s.board = board;
@@ -226,6 +240,7 @@ export class Room {
     }
     if (msg.t === "claim-rep") return this.claimRep(ws, att, msg);
     if (msg.t === "clue" && (att.host || att.repId)) return this.clue(ws, att, msg);
+    if ((msg.t === "approve" || msg.t === "reject") && (att.host || att.repId)) return this.judge(ws, att, msg, msg.t === "approve");
     // Everything else is a host control.
     if (!att.host) throw new UserError(att.repId ? "Only the host can do that" : MIRROR_ERROR);
     switch (msg.t) {
@@ -329,9 +344,11 @@ export class Room {
   }
 
   /**
-   * A clue was submitted: the computer reveals the closest cards straight away.
-   * Allowed for the representative of the team whose turn it is, or for the host while
-   * that team has no connected representative. `turn` makes a double Submit a no-op.
+   * A clue was submitted by the representative of the team whose turn it is, or by the
+   * host while that team has no connected representative. It is checked (one known
+   * word, not on the board, a valid number) and then waits for the other team's approval,
+   * except when the host typed it and the other team has no connected representative.
+   * `turn` makes a double Submit a no-op.
    */
   private async clue(ws: WebSocket, att: Attachment, msg: Msg): Promise<void> {
     const board = this.needBoard();
@@ -348,6 +365,15 @@ export class Room {
     const word = normaliseWord(msg.word);
     if (!word) throw new UserError("Clues are a single word (letters only)");
     const num = Number(msg.num);
+    const pending = this.state.pending;
+    if (pending && pending.turn === msg.turn) {
+      if (pending.word === word && pending.num === num) return this.sendState(ws); // double Submit
+      throw new UserError(`“${pending.word}” is waiting for ${teamName(other(team))} to approve it`);
+    }
+    const rejected = this.state.rejected;
+    if (rejected && rejected.turn === msg.turn && rejected.word === word) {
+      throw new UserError(`${rejected.by === "host" ? "The host" : teamName(rejected.by)} rejected “${word}”. Send a different word.`);
+    }
     const err = clueError(board, word, num);
     if (err) throw new UserError(err);
     const vec = await (await this.vectors()).get(word);
@@ -355,9 +381,44 @@ export class Room {
     const now = this.state.board;
     if (!now || turnId(now) !== msg.turn) return this.sendState(ws); // a concurrent Submit won
     if (now.ended) throw new UserError("The board changed, try again");
-    const next = applyClue(now, { team: now.turn, word, num, v: vecToBase64(vec) });
+    if (this.state.pending?.turn === msg.turn) return this.sendState(ws); // a concurrent Submit is pending
+    const clue: PendingClue = { team: now.turn, word, num, v: vecToBase64(vec), turn: msg.turn, at: Date.now() };
+    // Nobody but the host to judge: the host's own clue is played at once.
+    if (att.host && !this.repConnected(other(now.turn))) return this.play(clue);
+    this.state.pending = clue;
+    this.state.rejected = null;
+    return this.commit();
+  }
+
+  /**
+   * Approve or reject the pending clue: the other team's representative, or the host
+   * (override, e.g. while that representative is offline). `turn` must match the pending
+   * clue, so a stale or repeated tap does nothing.
+   */
+  private async judge(ws: WebSocket, att: Attachment, msg: Msg, approve: boolean): Promise<void> {
+    const board = this.needBoard();
+    const pending = this.state.pending;
+    if (typeof msg.turn !== "string") throw new UserError("Missing turn");
+    if (!pending || pending.turn !== msg.turn || turnId(board) !== msg.turn || board.ended) return this.sendState(ws); // stale
+    const judgeTeam = other(pending.team);
+    const isJudge = !!att.repId && att.rep === judgeTeam && this.state.reps[judgeTeam]?.id === att.repId;
+    if (!isJudge && !att.host) {
+      throw new UserError(att.repId ? `${teamName(judgeTeam)} approves ${teamName(pending.team)}'s clue` : MIRROR_ERROR);
+    }
+    if (approve) return this.play(pending);
+    this.state.pending = null;
+    this.state.rejected = { team: pending.team, word: pending.word, num: pending.num, by: isJudge ? judgeTeam : "host", turn: pending.turn, at: Date.now() };
+    return this.commit();
+  }
+
+  /** The Machine guesses: reveal the closest cards and pass the turn. */
+  private async play(clue: PendingClue): Promise<void> {
+    const board = this.needBoard();
+    const next = applyClue(board, { team: clue.team, word: clue.word, num: clue.num, v: clue.v });
     if (next.ended && next.winner) this.state.scores[next.winner]++;
     this.state.board = next;
+    this.state.pending = null;
+    this.state.rejected = null;
     return this.commit();
   }
 
@@ -370,6 +431,8 @@ export class Room {
       const words = await dealWords(meta, (p) => this.assetJson(p));
       this.state.boardNo++;
       this.state.board = newBoard(this.state.boardNo, words);
+      this.state.pending = null;
+      this.state.rejected = null;
     })();
     try {
       await this.dealing;
@@ -465,6 +528,9 @@ export class Room {
       repLinks: att.host ? s.joinTokens : null,
       boardNo: s.boardNo,
       scores: s.scores,
+      // The clue waiting for approval (without its vector) and the last rejection this turn.
+      pending: s.pending && { team: s.pending.team, word: s.pending.word, num: s.pending.num, turn: s.pending.turn, at: s.pending.at },
+      rejected: s.rejected,
       board: b && {
         id: b.id,
         cards: b.cards.map((c) => ({ w: c.w, d: c.d, type: c.type, revealed: c.revealed })),
