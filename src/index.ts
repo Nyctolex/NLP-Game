@@ -13,6 +13,8 @@ export interface Env {
   JWKS_URL: string;
   ROOMS_API_BASE: string;
   PORTAL_ORIGIN: string;
+  /** Secret for the portal's POST /api/rooms/<CODE>/close (wrangler secret). */
+  ROOM_CLOSE_SECRET?: string;
 }
 
 const json = (body: unknown, status = 200, headers: HeadersInit = {}) =>
@@ -32,11 +34,12 @@ async function vectors(env: Env): Promise<VectorStore> {
   return vectorStore;
 }
 
-/** Short-lived per-isolate cache of portal room lookups (rooms are immutable once created). */
+/** Short-lived per-isolate cache of portal room lookups. */
 const roomCache = new Map<string, { room: PortalRoom | null; at: number }>();
 async function findRoom(code: string, env: Env): Promise<PortalRoom | null> {
   const hit = roomCache.get(code);
-  if (hit && Date.now() - hit.at < (hit.room ? 300_000 : 5_000)) return hit.room;
+  // Short TTLs: rooms close (End room / idle) and codes can be reused.
+  if (hit && Date.now() - hit.at < (hit.room ? 30_000 : 5_000)) return hit.room;
   const room = await lookupRoom(code, env.ROOMS_API_BASE, (u, i) => fetch(u, i));
   roomCache.set(code, { room, at: Date.now() });
   if (roomCache.size > 500) roomCache.delete(roomCache.keys().next().value!);
@@ -91,7 +94,7 @@ export async function handleApi(req: Request, env: Env, url: URL): Promise<Respo
     const host = isHost(session, room);
     const stub = env.ROOMS.get(env.ROOMS.idFromName(code));
     // Only these headers reach the Durable Object; clients cannot forge them.
-    const headers = new Headers({ "x-room-code": code, "x-room-host": host ? "1" : "0", "x-session-sub": session?.sub ?? "" });
+    const headers = new Headers({ "x-room-code": code, "x-room-host": host ? "1" : "0", "x-room-created": String(room.createdAt ?? "") });
     if (m[2]) {
       if (req.headers.get("upgrade")?.toLowerCase() !== "websocket") return json({ error: "expected websocket" }, 426);
       const origin = req.headers.get("origin");

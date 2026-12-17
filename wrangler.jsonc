@@ -28,7 +28,9 @@
       "vars": {
         "JWKS_URL": "http://127.0.0.1:18788/auth/jwks.json",
         "ROOMS_API_BASE": "http://127.0.0.1:18788",
-        "PORTAL_ORIGIN": "http://127.0.0.1:18787"
+        "PORTAL_ORIGIN": "http://127.0.0.1:18787",
+        // matches scripts/mock-portal.mjs; production uses `wrangler secret put ROOM_CLOSE_SECRET`
+        "ROOM_CLOSE_SECRET": "local-room-close"
       },
       "routes": [],
       "durable_objects": { "bindings": [{ "name": "ROOMS", "class_name": "Room" }] }

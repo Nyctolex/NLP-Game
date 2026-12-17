@@ -14,51 +14,79 @@ The players split into two teams, and each team has to make the computer guess t
 
 ## How to play
 
-* The board has 25 words. The key map (bottom right) shows each card's colour: the
-  starting team has 9 cards, the other team 8, plus 7 neutral cards and 1 bomb.
-* On your team's turn, give the **computer** a one-word clue and a number.
-* The computer finds the unrevealed words closest in meaning to your clue (cosine
-  similarity of GloVe word vectors, i.e. K nearest neighbours) and reveals that many.
-  Then the turn passes to the other team.
-* A team wins when all of its cards are revealed. Revealing the bomb loses the game for
-  the team whose clue hit it.
-* Click a card to see its dictionary definitions (WordNet).
+One **big screen** (TV or laptop) shows the game to everyone, and each team has one
+**representative** with a phone.
+
+1. The host opens the room on the big screen (see Rooms below). It shows two QR codes,
+   **Red rep** and **Blue rep**, plus a smaller **Scan to watch** code.
+2. Each team picks a representative, who scans their team's code. No account is needed and
+   the name is optional. That phone now shows the team's controls and the key (which words
+   are whose), like a spymaster.
+3. On your team's turn, talk it over looking at the big screen. Your representative types a
+   one-word clue for the **computer** and a number (Association / Number of words with
+   association), then presses **Submit**. Only the representative of the team whose turn it
+   is can submit.
+4. The computer finds the unrevealed words closest in meaning to the clue (cosine
+   similarity of GloVe word vectors, i.e. K nearest neighbours) and reveals that many, one
+   after another on the big screen. Then the turn passes to the other team.
+5. A team wins when all of its words are revealed. Revealing the **assassin** loses the game
+   for the team whose clue hit it.
+
+Card colours: **red** and **blue** for the teams, **beige** for neutral, **black** for the
+assassin. Revealed cards also carry a shape and a label (diamond, circle, ring, cross), so
+the board never relies on colour alone. Click a card on the big screen to see its WordNet
+definitions.
+
+Every game is SFW: the deck is filtered offline (see Data pipeline) and there is no NSFW
+option.
 
 ## Rooms
 
-Everyone in a room sees the same board live.
-
-* **Host:** on `/codenames/`, click **Host a game**. This goes to the portal's
-  `/host/codenames`, which signs you in if needed and offers **Create room**. You land on
-  `/codenames/room/<CODE>`. Share the code.
-* **Guests:** click **Join with a code** on `/codenames/` (it goes to the portal's
-  `/join/<CODE>`), use the join box on the portal, or open `/codenames/room/<CODE>`
-  directly. No account is needed, just a nickname and a team (Red, Blue or Watch).
-* Anyone on the team whose turn it is can **propose** a clue. Any team mate (or the
-  host) clicks **Send to computer**, or **Cancel**s it.
-* **Host controls** (Players panel): New board (keeps scores), Reset (scores to 0 and a new
-  board), Kick a player, approve/deny seat reclaims, End room.
-* **Refresh / phone sleep / network change never costs you your seat.** On joining, the
-  server gives your browser a player id and secret token (stored in `localStorage` and
-  `sessionStorage` for this room). When you come back you get the same seat, nickname,
-  team and board automatically. A dropped connection only greys your name out; it never
-  changes the game. Only **Leave** or a host **Kick** frees a seat.
-* **New phone / cleared storage?** The join screen lists the room's disconnected seats.
-  Tap yours to request it back and the host approves it.
-* The host is always recognised by their portal session, so a host refresh brings the
-  controls back and the board carries on. If the host's session has expired, the room
-  page sends them to `/auth/refresh?return=<room path>` and brings them back. A signed-in
-  visitor who isn't the host plays as a normal guest.
-* Rooms are deleted after 12 hours without activity.
+* **Host (the big screen):** on `/codenames/`, click **Host a game**. This goes to the
+  portal's `/host/codenames`, which signs you in if needed and offers **Create room**. You
+  land on `/codenames/room/<CODE>`. The host controls are **Join codes** (shows or hides the
+  QR panel; so does the room-code badge), **Tutorial**, **New game**, and under ⋯ **Reset
+  scores**, **Leave** (back to `/codenames/`, the room stays open) and **End room** (closes
+  the room in the portal with `DELETE /api/rooms/<CODE>` and closes every screen). The same
+  controls appear on any phone signed in as the host.
+* **Representatives:** the QR code links to `/codenames/room/<CODE>#rep=<team>.<token>`. The
+  token is random per room and team, made by the room when the host's screen asks for it,
+  and only sent to the host's screens. Claiming it binds the phone: the room gives it a
+  secret that the phone keeps in `localStorage`, so a refresh, sleep or network change keeps
+  its rights. A second phone can't take a claimed slot. In the QR panel the host can
+  **Replace** a representative, which revokes the old phone and shows a new code.
+* **Host fallback:** if the current team has no representative, or that phone is offline,
+  the big screen shows the clue form so the host can type the clue for them.
+* **Watching:** anyone else who opens the room link (the **Scan to watch** code,
+  `/join/<CODE>`, or **Watch a room** on `/codenames/`) gets a read-only live copy of the
+  big screen. No account or nickname is needed.
+* **Server rules:** representative clues are accepted only from the current team's
+  representative and only on its turn; host controls only from the host; mirrors can only
+  receive. Every clue carries the turn id, so a double Submit is applied once.
+* **Refresh-safe:** the board, clue history, scores and representatives live in the room's
+  Durable Object. The host is recognised by their portal session on every connection, so a
+  host refresh restores everything. Phones and mirrors reconnect automatically (with a
+  "Reconnecting…" banner) and get the current state. If the host's session has expired, the
+  room page sends them to `/auth/refresh?return=<room path>` and brings them back.
+* **Rooms clean themselves up.** A room closes when the host presses **End room**, after
+  **15 minutes with nobody connected** (no big screen, representative or mirror; a refresh or
+  a phone going to sleep reconnects well within that, and any reconnect cancels the timer),
+  and at the latest **4 hours after it was created**, however active it is (the portal uses
+  the same 4 h limit). Closing calls the portal's `POST /api/rooms/<CODE>/close` with the
+  `X-Room-Close: $ROOM_CLOSE_SECRET` header (403/404 and network errors are treated as
+  "already closed" and ignored), then wipes the room's Durable Object storage. Every open
+  screen shows "This room has ended". **← All games** (top-left on every screen) only leaves:
+  it never ends the room or drops a representative's rights.
 
 ## Architecture
 
 ```
-client/            React UI (Vite; the original components, fonts and images)
+client/            React UI (Vite): big-screen display, representative phone, mirror, landing
 src/index.ts       Worker: /codenames/api/* (room lookup, session check, WebSocket upgrade,
                    legacy POST /codenames/api/association); SPA shell for other routes
-src/room.ts        Room Durable Object (SQLite-backed): seats, board, clue history, scores;
-                   WebSocket Hibernation API; 12 h idle alarm
+src/room.ts        Room Durable Object (SQLite-backed): board, clue history, scores, team
+                   representatives; host / representative / mirror roles; WebSocket
+                   Hibernation API; alarm for the 15 min empty / 4 h closes
 src/game.ts        rules (deal colours, apply a clue, win/bomb)
 src/vectors.ts     int8 vector shards, cosine ranking (legacy get_k_nearest_neighbors)
 src/deck.ts        dealing 25 words from the precomputed deck
@@ -74,6 +102,16 @@ Platform contract with the portal at `play.thealexden.com`:
   (`https://play.thealexden.com/auth/jwks.json`). It must have iss `https://play.thealexden.com` and aud `play`.
 * Rooms: `GET ${ROOMS_API_BASE}/api/rooms/<CODE>` returns `{code, game, hostSub, createdAt}`.
   A 404 or a non-`codenames` game means "room not found". You are the host when the session's `sub` equals `hostSub`.
+* Closing: the room Durable Object calls `POST ${ROOMS_API_BASE}/api/rooms/<CODE>/close` with
+  `X-Room-Close: ${ROOM_CLOSE_SECRET}` (a Worker secret: `wrangler secret put ROOM_CLOSE_SECRET`)
+  and body `{"reason": "ended" | "idle"}`.
+* Host on a phone: a phone with the host's `alexden_session` cookie is the host, whichever
+  code it scanned. A room page without a session asks the portal once, silently, to renew it
+  (`POST /auth/refresh`, guarded per room in `sessionStorage`); a mirror that still isn't
+  signed in shows "Are you the host? Sign in" (`/auth/login?return=/codenames/room/<CODE>`).
+  On phone-size screens the host gets the phone view (status, fallback clue entry, host
+  controls, key) with a switch to the big-screen view. The host can also be a team
+  representative on the same phone.
 * The `global_fetch_strictly_public` compatibility flag makes same-zone fetches reach the
   portal Worker instead of the origin.
 
@@ -88,7 +126,9 @@ so `data/precompute.py` builds everything offline:
   alphabetic, at least 3 letters, and present in the embedding. A SFW filter removes the
   [LDNOOBW](https://github.com/LDNOOBW/List-of-Dirty-Naughty-Obscene-and-Otherwise-Bad-Words)
   list and words whose WordNet definitions are flagged offensive, vulgar or obscene.
-  The result is 9,767 words, each with up to 3 definitions. It is stored as 611 JSON
+  The result is 9,767 words, each with up to 3 definitions. Dealing also skips a short
+  list of inflections of blocklisted words (`NEVER_DEAL` in `src/deck.ts`). The deck is
+  stored as 611 JSON
   chunks of 16 words, and dealing fetches only the chunks it needs.
 * **Embeddings**: `glove-wiki-gigaword-300`, restricted to the 30k most frequent
   alphabetic words plus every deck word (30,515 words). Each vector is quantised to int8
@@ -131,7 +171,7 @@ npx wrangler dev --env local --port 18787
 open http://127.0.0.1:18788/mock/login?sub=host-sub   # host cookie (cookies ignore ports)
 open http://127.0.0.1:18787/codenames/room/ABCD
 
-# end-to-end WebSocket smoke test (join, clue, refresh-resume, reclaim, host refresh, kick)
+# end-to-end WebSocket smoke test (mirror read-only, host clue, reps, host refresh, mirror reconnect)
 node scripts/smoke.mjs http://127.0.0.1:18787 ABCD "$(curl -s 127.0.0.1:18788/mock/token | jq -r .token)"
 ```
 

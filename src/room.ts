@@ -1,43 +1,58 @@
-// One Durable Object per room. Holds seats, the board, clue history and scores in
-// durable storage; talks to every client over hibernatable WebSockets.
+// One Durable Object per room. Holds the board, clue history and scores in durable
+// storage and talks to every open screen over hibernatable WebSockets.
 //
-// Seats are never removed by a dropped connection: a seat without an open socket is
-// merely shown as disconnected. Only the player's own "leave" or the host's "kick"
-// removes a seat. Clients resume a seat with {playerId, token}; the host is also
-// re-recognised by their portal session (sub) on every connection.
+// Roles (decided per connection):
+//  - host: the portal session's sub equals the room's hostSub (checked by the Worker
+//    and passed in as x-room-host). The host's screen is the shared display (TV/laptop);
+//    any phone signed in as the host gets the host controls too.
+//  - representative: one phone per team. The host display shows a QR code per team
+//    (`#rep=<team>.<joinToken>`); scanning it binds that phone. The DO then issues a rep
+//    secret the phone keeps in localStorage, so refresh/sleep restores rep rights.
+//    Only the current team's representative submits the clue (the host can submit as a
+//    fallback while that team has no connected representative).
+//  - mirror: everyone else. Read-only: they receive state, every action is refused.
 import { dealWords, type DeckMeta, type Team } from "./deck";
 import { applyClue, clueError, newBoard, type Board } from "./game";
 import { normaliseWord, vecToBase64, VectorStore, type VecMeta } from "./vectors";
 
-export const IDLE_MS = 12 * 60 * 60 * 1000;
-export const MAX_NAME = 24;
+/** Hard cap: every room closes 4 h after it was created (same as the portal), active or not. */
+export const MAX_AGE_MS = 4 * 60 * 60 * 1000;
+/** A room with no connected screen at all (display, reps, mirrors) for 15 min is closed. */
+export const EMPTY_MS = 15 * 60 * 1000;
 
-export type SeatTeam = Team | "spectator";
-export interface Seat {
-  id: string;
-  name: string;
-  team: SeatTeam;
-  tokenHash: string;
-  host: boolean;
-  sub: string | null;
-  joinedAt: number;
-}
-export interface Reclaim { id: string; seatId: string; name: string; cid: string; at: number }
+export const MAX_NAME = 24;
+export const TEAMS: Team[] = ["red", "blue"];
+
+export interface Rep { id: string; name: string; secretHash: string; joinedAt: number }
 export interface RoomState {
-  v: 1;
+  v: 2;
   code: string;
-  seats: Record<string, Seat>;
   board: Board | null;
   boardNo: number;
   scores: { red: number; blue: number };
-  reclaims: Reclaim[];
+  reps: Record<Team, Rep | null>;
+  /** Per-team join tokens behind the display's QR codes (null until the host asks). */
+  joinTokens: Record<Team, string | null>;
   lastActivity: number;
+  /** When the last screen disconnected (null while anyone is connected). */
+  emptySince: number | null;
+  /** The portal room's createdAt, so a reused room code never inherits an old game. */
+  roomCreated: string;
+  /** Creation time (ms) the 4 h cap counts from: the portal's createdAt, else first use. */
+  openedAt: number;
   ended: boolean;
 }
-export interface Attachment { cid: string; seatId: string | null; host: boolean; sub: string | null }
+export interface Attachment { cid: string; host: boolean; rep?: Team | null; repId?: string | null }
 
 export interface AssetFetcher { fetch(req: Request | string): Promise<Response> }
-export interface RoomEnv { ASSETS: AssetFetcher }
+export interface RoomEnv {
+  ASSETS: AssetFetcher;
+  /** Portal base URL (https://play.thealexden.com); the room closes itself there. */
+  ROOMS_API_BASE?: string;
+  /** Worker secret sent as X-Room-Close to the portal's POST /api/rooms/<CODE>/close. */
+  ROOM_CLOSE_SECRET?: string;
+}
+export type PortalFetch = (url: string, init: RequestInit) => Promise<Response>;
 
 /** The subset of DurableObjectState this class uses (lets tests supply a fake). */
 export interface RoomCtx {
@@ -46,6 +61,7 @@ export interface RoomCtx {
     put<T>(key: string, value: T): Promise<void>;
     deleteAll(): Promise<void>;
     setAlarm(at: number): Promise<void>;
+    deleteAlarm(): Promise<void>;
     getAlarm(): Promise<number | null>;
   };
   acceptWebSocket(ws: WebSocket, tags?: string[]): void;
@@ -56,19 +72,48 @@ export interface RoomCtx {
 
 const OPEN = 1;
 const freshState = (code = ""): RoomState => ({
-  v: 1, code, seats: {}, board: null, boardNo: 0, scores: { red: 0, blue: 0 }, reclaims: [], lastActivity: Date.now(), ended: false,
+  v: 2, code, board: null, boardNo: 0, scores: { red: 0, blue: 0 },
+  reps: { red: null, blue: null }, joinTokens: { red: null, blue: null }, lastActivity: Date.now(),
+  emptySince: null, roomCreated: "", openedAt: Date.now(), ended: false,
 });
+
+/** Load stored state; older (v1, seat-based) rooms keep their board and scores. */
+function loadState(raw: (Partial<RoomState> & { v?: number }) | undefined): RoomState {
+  if (!raw) return freshState();
+  const s = freshState(raw.code ?? "");
+  s.boardNo = raw.boardNo ?? 0;
+  s.scores = raw.scores ?? s.scores;
+  s.lastActivity = raw.lastActivity ?? s.lastActivity;
+  s.ended = !!raw.ended; // only rooms stored by older versions
+  s.emptySince = raw.emptySince ?? null;
+  s.roomCreated = raw.roomCreated ?? "";
+  s.openedAt = raw.openedAt ?? s.lastActivity;
+  if (raw.reps) s.reps = raw.reps;
+  if (raw.joinTokens) s.joinTokens = raw.joinTokens;
+  if (raw.board) {
+    const { pending: _p, ...board } = raw.board as Board & { pending?: unknown };
+    s.board = board;
+  }
+  return s;
+}
 
 export function randomId(bytes = 9): string {
   const b = crypto.getRandomValues(new Uint8Array(bytes));
   return btoa(String.fromCharCode(...b)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 }
+
 export async function hashToken(token: string): Promise<string> {
   const d = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(token));
   return [...new Uint8Array(d)].map((x) => x.toString(16).padStart(2, "0")).join("");
 }
+const isTeam = (t: unknown): t is Team => t === "red" || t === "blue";
+const teamName = (t: Team) => (t === "red" ? "Red" : "Blue");
+/** Identifies one turn; clue submissions carry it so a double Submit can't apply twice. */
+export const turnId = (b: Board) => `${b.id}:${b.clues.length}`;
 
 type Msg = Record<string, unknown> & { t?: unknown };
+
+export const MIRROR_ERROR = "This screen is a read-only mirror. The host's screen and the team representatives control the game.";
 
 export class Room {
   state: RoomState = freshState();
@@ -76,9 +121,13 @@ export class Room {
   private deckMeta: DeckMeta | null = null;
   private dealing: Promise<void> | null = null;
 
-  constructor(private ctx: RoomCtx, private env: RoomEnv) {
+  constructor(
+    private ctx: RoomCtx,
+    private env: RoomEnv,
+    private portalFetch: PortalFetch = (url, init) => fetch(url, init),
+  ) {
     ctx.blockConcurrencyWhile(async () => {
-      this.state = (await ctx.storage.get<RoomState>("state")) ?? freshState();
+      this.state = loadState(await ctx.storage.get<RoomState>("state"));
     });
     // Keepalive pings are answered without waking the object.
     const Pair = (globalThis as { WebSocketRequestResponsePair?: new (a: string, b: string) => unknown }).WebSocketRequestResponsePair;
@@ -88,17 +137,23 @@ export class Room {
   // ---------- HTTP entry (called by the Worker after room lookup + session check) ----------
   async fetch(req: Request): Promise<Response> {
     const code = req.headers.get("x-room-code") ?? "";
+    const created = req.headers.get("x-room-created") ?? "";
+    if (created && created !== this.state.roomCreated) {
+      // A different portal room under the same code: start clean.
+      if (this.state.roomCreated || this.state.ended) {
+        await this.ctx.storage.deleteAll();
+        this.state = freshState(code);
+      }
+      this.state.roomCreated = created;
+      const at = /^\d+$/.test(created) ? Number(created) : Date.parse(created);
+      if (Number.isFinite(at) && at > 0) this.state.openedAt = at;
+    }
     if (req.headers.get("upgrade")?.toLowerCase() !== "websocket") {
       return Response.json({ code: this.state.code || code, ended: this.state.ended, boardNo: this.state.boardNo });
     }
     const pair = new WebSocketPair();
     const [client, server] = Object.values(pair);
-    this.accept(server, {
-      cid: randomId(),
-      seatId: null,
-      host: req.headers.get("x-room-host") === "1",
-      sub: req.headers.get("x-session-sub") || null,
-    }, code);
+    this.accept(server, { cid: randomId(), host: req.headers.get("x-room-host") === "1", rep: null, repId: null }, code);
     return new Response(null, { status: 101, webSocket: client });
   }
 
@@ -130,12 +185,14 @@ export class Room {
   async webSocketClose(ws: WebSocket): Promise<void> {
     const att = ws.deserializeAttachment() as Attachment | null;
     try { ws.close(); } catch { /* already closed */ }
-    if (!att) return;
-    const before = this.state.reclaims.length;
-    this.state.reclaims = this.state.reclaims.filter((r) => r.cid !== att.cid);
-    if (this.state.reclaims.length !== before) await this.save();
-    // The seat stays; everyone just sees it greyed out.
-    this.broadcast(ws);
+    if (this.state.ended) return;
+    // Screens show whether the host and the representatives are connected.
+    if (att?.host || att?.repId) this.broadcast(ws);
+    // Last screen gone: start the 15-minute idle timer (a reconnect cancels it).
+    if (this.openSockets(ws).length === 0 && this.state.emptySince === null && this.state.code) {
+      this.state.emptySince = Date.now();
+      await this.save();
+    }
   }
 
   async webSocketError(ws: WebSocket): Promise<void> {
@@ -143,17 +200,17 @@ export class Room {
   }
 
   async alarm(): Promise<void> {
-    const now = Date.now();
-    if (now - this.state.lastActivity >= IDLE_MS - 1000) {
-      for (const ws of this.ctx.getWebSockets()) {
-        this.send(ws, { t: "expired" });
-        try { ws.close(4000, "room expired"); } catch { /* ignore */ }
-      }
+    if (this.state.ended) {
       await this.ctx.storage.deleteAll();
-      this.state = freshState();
-    } else {
-      await this.ctx.storage.setAlarm(this.state.lastActivity + IDLE_MS);
+      return;
     }
+    const now = Date.now();
+    if (this.state.emptySince !== null) {
+      if (this.openSockets().length > 0) this.state.emptySince = null; // someone is back
+      else if (now >= this.state.emptySince + EMPTY_MS - 1000) return this.closeRoom("idle");
+    }
+    if (now >= this.state.openedAt + MAX_AGE_MS - 1000) return this.closeRoom("expired");
+    await this.save();
   }
 
   // ---------- message dispatch ----------
@@ -162,189 +219,132 @@ export class Room {
       this.send(ws, { t: "ended" });
       return;
     }
-    const seat = att.seatId ? this.state.seats[att.seatId] ?? null : null;
-    switch (msg.t) {
-      case "hello": return this.hello(ws, att, msg);
-      case "join": return this.join(ws, att, msg);
-      case "reclaim": return this.requestReclaim(ws, att, msg);
-      case "team": {
-        const s = this.need(seat);
-        const team = msg.team;
-        if (team !== "red" && team !== "blue" && team !== "spectator") throw new UserError("Unknown team");
-        s.team = team;
-        return this.commit();
-      }
-      case "leave": {
-        const s = this.need(seat);
-        delete this.state.seats[s.id];
-        this.unbindSeat(s.id, { t: "left" }, false);
-        return this.commit();
-      }
-      case "propose": return this.propose(this.need(seat), att, msg);
-      case "confirm": {
-        const s = this.need(seat);
-        const board = this.needBoard();
-        const p = board.pending;
-        if (!p) throw new UserError("There is no clue to send");
-        if (!att.host && s.team !== p.team) throw new UserError(`Only team ${p.team} can confirm this clue`);
-        const next = applyClue(board, p);
-        if (next.ended && next.winner) this.state.scores[next.winner]++;
-        this.state.board = next;
-        return this.commit();
-      }
-      case "cancel": {
-        const s = this.need(seat);
-        const p = this.needBoard().pending;
-        if (!p) return;
-        if (!att.host && s.team !== p.team) throw new UserError(`Only team ${p.team} can cancel this clue`);
-        this.state.board!.pending = null;
-        return this.commit();
-      }
+    if (msg.t === "hello") return this.hello(ws, att, msg);
+    if (msg.t === "end") {
+      if (!att.host) throw new UserError(att.repId ? "Only the host can do that" : MIRROR_ERROR);
+      return this.closeRoom("ended");
     }
-    // Host-only controls below.
-    if (!att.host) throw new UserError("Only the host can do that");
+    if (msg.t === "claim-rep") return this.claimRep(ws, att, msg);
+    if (msg.t === "clue" && (att.host || att.repId)) return this.clue(ws, att, msg);
+    // Everything else is a host control.
+    if (!att.host) throw new UserError(att.repId ? "Only the host can do that" : MIRROR_ERROR);
     switch (msg.t) {
+      case "replace-rep": {
+        if (!isTeam(msg.team)) throw new UserError("Unknown team");
+        this.revokeRep(msg.team);
+        this.state.joinTokens[msg.team] = randomId(6);
+        return this.commit();
+      }
       case "new-board": await this.deal(true); return this.commit();
       case "reset":
         this.state.scores = { red: 0, blue: 0 };
         await this.deal(true);
         return this.commit();
-      case "kick": {
-        const target = this.state.seats[String(msg.playerId)];
-        if (!target) throw new UserError("No such player");
-        if (target.host) throw new UserError("The host can't be kicked");
-        delete this.state.seats[target.id];
-        this.state.reclaims = this.state.reclaims.filter((r) => r.seatId !== target.id);
-        this.unbindSeat(target.id, { t: "kicked" }, true);
-        return this.commit();
-      }
-      case "approve": return this.approveReclaim(String(msg.requestId), msg.seatId ? String(msg.seatId) : null);
-      case "deny": {
-        const req = this.state.reclaims.find((r) => r.id === msg.requestId);
-        if (!req) return;
-        this.state.reclaims = this.state.reclaims.filter((r) => r !== req);
-        const target = this.socketByCid(req.cid);
-        if (target) this.send(target, { t: "reclaim-denied" });
-        return this.commit();
-      }
-      case "end": return this.endRoom();
       default: throw new UserError("Unknown message");
     }
   }
 
-  // ---------- seats ----------
   private async hello(ws: WebSocket, att: Attachment, msg: Msg): Promise<void> {
-    this.state.lastActivity = Date.now();
-    if (!this.state.board) await this.deal(false);
-    const playerId = typeof msg.playerId === "string" ? msg.playerId : "";
-    const token = typeof msg.token === "string" ? msg.token : "";
-    let seat = playerId ? this.state.seats[playerId] : undefined;
-    if (seat && token && (await hashToken(token)) === seat.tokenHash) {
-      if (att.host && !seat.host) seat.host = true;
-      this.bind(ws, att, seat);
-      return this.commit();
-    }
-    // Host is recognised by their portal session even without (or with a stale) token.
-    if (att.host && att.sub) {
-      seat = Object.values(this.state.seats).find((s) => s.sub === att.sub);
-      if (seat) {
-        const fresh = randomId(24);
-        seat.tokenHash = await hashToken(fresh);
-        this.bind(ws, att, seat);
-        this.send(ws, { t: "joined", playerId: seat.id, token: fresh, name: seat.name });
-        return this.commit();
+    // A representative phone presents the secret it was given when it scanned the QR code.
+    const cred = msg.rep as { team?: unknown; id?: unknown; secret?: unknown } | undefined;
+    let repChanged = false;
+    if (cred && typeof cred === "object") {
+      const team = cred.team;
+      const rep = isTeam(team) ? this.state.reps[team] : null;
+      if (isTeam(team) && rep && rep.id === cred.id && typeof cred.secret === "string" && (await hashToken(cred.secret)) === rep.secretHash) {
+        att.rep = team;
+        att.repId = rep.id;
+        ws.serializeAttachment(att);
+        repChanged = true;
+      } else {
+        this.send(ws, { t: "rep-revoked", team: isTeam(team) ? team : null });
       }
     }
-    this.send(ws, {
-      t: "need-join",
-      reason: playerId && !this.state.seats[playerId] ? "seat-gone" : playerId ? "bad-token" : "new",
-      host: att.host,
-      seats: this.disconnectedSeats(),
-    });
-    this.sendState(ws);
-    await this.save();
+    if (this.state.emptySince !== null) this.state.emptySince = null; // cancels the idle close
+    // The host display asks for the QR join tokens simply by connecting.
+    if (att.host) for (const t of TEAMS) if (!this.state.joinTokens[t]) this.state.joinTokens[t] = randomId(6);
+    if (!this.state.board) {
+      // The first screen to arrive deals the opening board (a mirror only triggers
+      // this lazy initial deal; it can never re-deal).
+      await this.deal(false);
+      this.state.lastActivity = Date.now();
+      await this.save();
+    } else if (att.host) {
+      this.state.lastActivity = Date.now();
+      await this.save();
+    }
+    // A host or representative (re)connecting changes what the other screens show.
+    if (att.host || repChanged) this.broadcast();
+    else this.sendState(ws);
   }
 
-  private async join(ws: WebSocket, att: Attachment, msg: Msg): Promise<void> {
-    if (att.seatId && this.state.seats[att.seatId]) throw new UserError("You already have a seat");
+  // ---------- representatives ----------
+  private async claimRep(ws: WebSocket, att: Attachment, msg: Msg): Promise<void> {
+    const team = msg.team;
+    if (!isTeam(team)) throw new UserError("Unknown team");
+    const token = this.state.joinTokens[team];
+    if (!token || typeof msg.token !== "string" || msg.token !== token) {
+      throw new UserError(`This ${teamName(team)} representative link is no longer valid. Scan the code on the host's screen again.`);
+    }
+    const current = this.state.reps[team];
+    if (current && current.id !== att.repId) {
+      throw new UserError(`${teamName(team)} already has a representative. The host can replace them.`);
+    }
+    if (att.repId && att.rep !== team) throw new UserError(`This phone is already the ${teamName(att.rep!)} representative`);
     const name = typeof msg.name === "string" ? msg.name.trim().replace(/\s+/g, " ").slice(0, MAX_NAME) : "";
-    if (!name) throw new UserError("Pick a nickname");
-    const clash = Object.values(this.state.seats).find((s) => s.name.toLowerCase() === name.toLowerCase());
-    if (clash) {
-      throw new UserError(this.connectedSeatIds().has(clash.id)
-        ? "That nickname is taken"
-        : "That nickname belongs to a disconnected seat - reclaim it below");
-    }
-    const team = msg.team === "red" || msg.team === "blue" ? msg.team : "spectator";
-    const token = randomId(24);
-    const seat: Seat = {
-      id: randomId(), name, team, tokenHash: await hashToken(token), host: att.host, sub: att.host ? att.sub : null, joinedAt: Date.now(),
-    };
-    this.state.seats[seat.id] = seat;
-    this.bind(ws, att, seat);
-    this.send(ws, { t: "joined", playerId: seat.id, token, name });
-    return this.commit();
-  }
-
-  private async requestReclaim(ws: WebSocket, att: Attachment, msg: Msg): Promise<void> {
-    const seat = this.state.seats[String(msg.seatId)];
-    if (!seat) throw new UserError("That seat no longer exists");
-    if (this.connectedSeatIds().has(seat.id)) throw new UserError("That seat is connected right now");
-    const name = typeof msg.name === "string" ? msg.name.trim().slice(0, MAX_NAME) : "";
-    this.state.reclaims = this.state.reclaims.filter((r) => r.cid !== att.cid);
-    const req: Reclaim = { id: randomId(), seatId: seat.id, name, cid: att.cid, at: Date.now() };
-    this.state.reclaims.push(req);
-    if (att.host) return this.approveReclaim(req.id, null);
-    this.send(ws, { t: "reclaim-pending", requestId: req.id, seatName: seat.name });
-    return this.commit();
-  }
-
-  private async approveReclaim(requestId: string, assignSeatId: string | null): Promise<void> {
-    const req = this.state.reclaims.find((r) => r.id === requestId);
-    if (!req) throw new UserError("That request is gone");
-    this.state.reclaims = this.state.reclaims.filter((r) => r !== req);
-    const ws = this.socketByCid(req.cid);
-    const seat = this.state.seats[assignSeatId ?? req.seatId];
-    if (!ws || !seat) return this.commit();
-    if (this.connectedSeatIds().has(seat.id)) throw new UserError("That seat is connected right now");
-    const att = ws.deserializeAttachment() as Attachment;
-    const token = randomId(24);
-    seat.tokenHash = await hashToken(token);
-    this.bind(ws, att, seat);
-    this.send(ws, { t: "joined", playerId: seat.id, token, name: seat.name });
-    return this.commit();
-  }
-
-  private bind(ws: WebSocket, att: Attachment, seat: Seat): void {
-    att.seatId = seat.id;
+    const secret = randomId(24);
+    const rep: Rep = { id: current?.id ?? randomId(), name: name || current?.name || "", secretHash: await hashToken(secret), joinedAt: Date.now() };
+    this.state.reps[team] = rep;
+    att.rep = team;
+    att.repId = rep.id;
     ws.serializeAttachment(att);
+    this.send(ws, { t: "rep", team, id: rep.id, secret });
+    return this.commit();
   }
 
-  /** Detach every socket bound to a removed seat (kick closes the connection too). */
-  private unbindSeat(seatId: string, notice: object, close: boolean): void {
+  /** Remove a team's representative; their phone(s) drop back to a mirror. */
+  private revokeRep(team: Team): void {
+    const rep = this.state.reps[team];
+    this.state.reps[team] = null;
+    if (!rep) return;
     for (const ws of this.ctx.getWebSockets()) {
-      const att = ws.deserializeAttachment() as Attachment;
-      if (att?.seatId !== seatId) continue;
-      att.seatId = null;
+      const att = ws.deserializeAttachment() as Attachment | null;
+      if (!att || att.repId !== rep.id) continue;
+      att.rep = null;
+      att.repId = null;
       ws.serializeAttachment(att);
-      this.send(ws, notice);
-      if (close) try { ws.close(4001, "kicked"); } catch { /* ignore */ }
+      this.send(ws, { t: "rep-revoked", team });
     }
   }
 
-  private need(seat: Seat | null): Seat {
-    if (!seat) throw new UserError("Join the room first");
-    return seat;
+  private repConnected(team: Team, except?: WebSocket): boolean {
+    const rep = this.state.reps[team];
+    return !!rep && this.openSockets(except).some((ws) => (ws.deserializeAttachment() as Attachment | null)?.repId === rep.id);
   }
+
+  // ---------- game ----------
   private needBoard(): Board {
     if (!this.state.board) throw new UserError("No board yet");
     return this.state.board;
   }
 
-  // ---------- game ----------
-  private async propose(seat: Seat, att: Attachment, msg: Msg): Promise<void> {
+  /**
+   * A clue was submitted: the computer reveals the closest cards straight away.
+   * Allowed for the representative of the team whose turn it is, or for the host while
+   * that team has no connected representative. `turn` makes a double Submit a no-op.
+   */
+  private async clue(ws: WebSocket, att: Attachment, msg: Msg): Promise<void> {
     const board = this.needBoard();
-    if (!att.host && seat.team !== board.turn) throw new UserError(`It's team ${board.turn}'s turn`);
+    if (typeof msg.turn !== "string") throw new UserError("Missing turn");
+    if (msg.turn !== turnId(board)) return this.sendState(ws); // already applied (or stale)
+    const team = board.turn;
+    const isRep = !!att.repId && att.rep === team && this.state.reps[team]?.id === att.repId;
+    if (!isRep) {
+      if (att.repId && att.rep !== team) throw new UserError(`It's ${teamName(team)}'s turn. Waiting for ${teamName(team)}…`);
+      if (!att.host) throw new UserError(MIRROR_ERROR);
+      if (this.repConnected(team)) throw new UserError(`${teamName(team)}'s representative gives the clue on their phone`);
+    }
+    if (board.ended) throw new UserError("This board is over. Start a new game.");
     const word = normaliseWord(msg.word);
     if (!word) throw new UserError("Clues are a single word (letters only)");
     const num = Number(msg.num);
@@ -353,8 +353,11 @@ export class Room {
     const vec = await (await this.vectors()).get(word);
     if (!vec) throw new UserError("Couldn't find this word, please try a different one");
     const now = this.state.board;
-    if (!now || now.id !== board.id || now.ended) throw new UserError("The board changed, try again");
-    now.pending = { team: now.turn, word, num, by: seat.id, byName: seat.name, v: vecToBase64(vec) };
+    if (!now || turnId(now) !== msg.turn) return this.sendState(ws); // a concurrent Submit won
+    if (now.ended) throw new UserError("The board changed, try again");
+    const next = applyClue(now, { team: now.turn, word, num, v: vecToBase64(vec) });
+    if (next.ended && next.winner) this.state.scores[next.winner]++;
+    this.state.board = next;
     return this.commit();
   }
 
@@ -392,14 +395,34 @@ export class Room {
     return r.ok ? ((await r.json()) as T) : null;
   }
 
-  private async endRoom(): Promise<void> {
+  /**
+   * Close the room for good: tell every screen, close it in the portal (frees the code;
+   * 403/404/network errors mean "already closed" or "not deployed yet" and are ignored),
+   * then wipe all storage. "ended" = the host's End room, "idle" = nobody connected for
+   * 15 min, "expired" = 4 h after the room was created.
+   */
+  async closeRoom(reason: "ended" | "idle" | "expired"): Promise<void> {
+    const code = this.state.code;
     for (const ws of this.ctx.getWebSockets()) {
-      this.send(ws, { t: "ended" });
-      try { ws.close(4002, "room ended"); } catch { /* ignore */ }
+      this.send(ws, { t: reason === "ended" ? "ended" : "expired" });
+      try { ws.close(4002, reason === "ended" ? "room ended" : "room closed"); } catch { /* ignore */ }
+    }
+    if (code && this.env.ROOMS_API_BASE) {
+      try {
+        const res = await this.portalFetch(`${this.env.ROOMS_API_BASE.replace(/\/$/, "")}/api/rooms/${encodeURIComponent(code)}/close`, {
+          method: "POST",
+          headers: { "X-Room-Close": this.env.ROOM_CLOSE_SECRET ?? "", "Content-Type": "application/json" },
+          body: JSON.stringify({ reason: reason === "ended" ? "ended" : "idle" }),
+        });
+        if (!res.ok && res.status !== 403 && res.status !== 404) console.warn("portal close", code, res.status);
+      } catch (e) {
+        console.warn("portal close failed", code, e);
+      }
     }
     await this.ctx.storage.deleteAll();
-    this.state = { ...freshState(this.state.code), ended: true };
-    await this.save();
+    await this.ctx.storage.deleteAlarm();
+    // Kept in memory only: late messages on this instance are told the room ended.
+    this.state = { ...freshState(code), ended: true };
   }
 
   // ---------- persistence + fan-out ----------
@@ -410,48 +433,38 @@ export class Room {
   }
 
   private async save(): Promise<void> {
+    if (this.state.ended) return;
     await this.ctx.storage.put("state", this.state);
     const alarm = await this.ctx.storage.getAlarm();
-    const due = this.state.lastActivity + IDLE_MS;
-    // Re-arm lazily: the alarm handler itself re-checks lastActivity.
-    if (alarm === null || alarm < due - 60 * 60 * 1000) await this.ctx.storage.setAlarm(due);
+    let due = this.state.openedAt + MAX_AGE_MS;
+    if (this.state.emptySince !== null) due = Math.min(due, this.state.emptySince + EMPTY_MS);
+    if (alarm !== due) await this.ctx.storage.setAlarm(due);
   }
 
   private openSockets(except?: WebSocket): WebSocket[] {
     return this.ctx.getWebSockets().filter((ws) => ws !== except && (ws.readyState === undefined || ws.readyState === OPEN));
   }
 
-  connectedSeatIds(except?: WebSocket): Set<string> {
-    const ids = new Set<string>();
-    for (const ws of this.openSockets(except)) {
-      const att = ws.deserializeAttachment() as Attachment | null;
-      if (att?.seatId) ids.add(att.seatId);
-    }
-    return ids;
-  }
-
-  private disconnectedSeats() {
-    const on = this.connectedSeatIds();
-    return Object.values(this.state.seats).filter((s) => !on.has(s.id)).map((s) => ({ id: s.id, name: s.name, team: s.team }));
-  }
-
-  private socketByCid(cid: string): WebSocket | undefined {
-    return this.openSockets().find((ws) => (ws.deserializeAttachment() as Attachment | null)?.cid === cid);
-  }
-
   view(att: Attachment, except?: WebSocket) {
     const s = this.state;
-    const on = this.connectedSeatIds(except);
     const b = s.board;
+    const open = this.openSockets(except).map((ws) => ws.deserializeAttachment() as Attachment | null);
+    const hostOnline = open.some((a) => a?.host);
+    const reps = Object.fromEntries(TEAMS.map((t) => {
+      const r = s.reps[t];
+      return [t, r && { name: r.name, connected: open.some((a) => a?.repId === r.id) }];
+    }));
+    const you = { host: att.host, rep: att.repId && s.reps[att.rep!]?.id === att.repId ? att.rep! : null };
     return {
       t: "state",
       code: s.code,
-      you: { seatId: att.seatId && s.seats[att.seatId] ? att.seatId : null, host: att.host },
+      you,
+      hostOnline,
+      reps,
+      // Only the host's screens get the QR join tokens.
+      repLinks: att.host ? s.joinTokens : null,
       boardNo: s.boardNo,
       scores: s.scores,
-      seats: Object.values(s.seats)
-        .sort((a, z) => a.joinedAt - z.joinedAt)
-        .map((x) => ({ id: x.id, name: x.name, team: x.team, host: x.host, connected: on.has(x.id) })),
       board: b && {
         id: b.id,
         cards: b.cards.map((c) => ({ w: c.w, d: c.d, type: c.type, revealed: c.revealed })),
@@ -461,11 +474,8 @@ export class Room {
         winner: b.winner,
         endingReason: b.endingReason,
         clues: b.clues,
-        pending: b.pending && { team: b.pending.team, word: b.pending.word, num: b.pending.num, by: b.pending.by, byName: b.pending.byName },
+        turnId: turnId(b),
       },
-      reclaims: att.host
-        ? s.reclaims.map((r) => ({ id: r.id, seatId: r.seatId, seatName: s.seats[r.seatId]?.name ?? "?", name: r.name }))
-        : [],
     };
   }
 

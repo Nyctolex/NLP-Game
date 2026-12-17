@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { boardColours, dealWords, sampleIndices } from "../src/deck";
+import { boardColours, dealWords, NEVER_DEAL, sampleIndices } from "../src/deck";
 import { newBoard } from "../src/game";
 import { CHUNK, DECK, fakeAssets } from "./fixture";
 
@@ -31,5 +31,16 @@ describe("dealing", () => {
     const board = newBoard(1, words, seeded(9));
     expect(board.cards.filter((c) => c.type === board.starting)).toHaveLength(9);
     expect(board.turn).toBe(board.starting);
+  });
+
+  it("never deals the SFW exclusions (there is no NSFW option)", async () => {
+    const entries = Array.from({ length: 40 }, (_, i) => ({ w: i < 6 ? [...NEVER_DEAL][i] : `word${i}`, d: [], v: "" }));
+    const fetchJson = async <T,>(p: string) => (p.endsWith("/0.json") ? entries : null) as T;
+    for (let s = 1; s < 40; s++) {
+      const words = await dealWords({ count: 40, chunk: 40, chunks: 1, dim: 4 }, fetchJson, 25, seeded(s));
+      expect(words).toHaveLength(25);
+      expect(new Set(words.map((w) => w.w)).size).toBe(25);
+      expect(words.some((w) => NEVER_DEAL.has(w.w))).toBe(false);
+    }
   });
 });

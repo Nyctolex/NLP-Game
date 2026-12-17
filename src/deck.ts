@@ -41,6 +41,13 @@ export function boardColours(starting: Team, rand: () => number = Math.random): 
   return shuffle(colours, rand);
 }
 
+/**
+ * Deck words that are never dealt. The precompute SFW filter drops exact LDNOOBW matches
+ * and offensive definitions, but a few inflections of listed words slipped through
+ * ("groped" for "grope"). Every game is SFW, so they are skipped here (no toggle).
+ */
+export const NEVER_DEAL = new Set(["cocked", "groped", "sexes", "snatched", "sucked", "sucking"]);
+
 /** Deal `n` distinct deck entries, fetching only the chunks that hold them. */
 export async function dealWords(
   meta: DeckMeta,
@@ -48,6 +55,12 @@ export async function dealWords(
   n = 25,
   rand: () => number = Math.random,
 ): Promise<DeckEntry[]> {
+  // Sampling NEVER_DEAL.size spares guarantees n words remain after dropping exclusions.
+  const dealt = await dealIndices(meta, fetchJson, Math.min(meta.count, n + NEVER_DEAL.size), rand);
+  return shuffle(dealt.filter((e) => !NEVER_DEAL.has(e.w)).slice(0, n), rand);
+}
+
+async function dealIndices(meta: DeckMeta, fetchJson: FetchJson, n: number, rand: () => number): Promise<DeckEntry[]> {
   const idx = sampleIndices(meta.count, n, rand);
   const byChunk = new Map<number, number[]>();
   for (const i of idx) {

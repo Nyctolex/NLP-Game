@@ -1,222 +1,180 @@
 import { describe, expect, it } from "vitest";
-import { IDLE_MS, Room } from "../src/room";
-import { connect, drop, FakeCtx, makeRoom } from "./fakes";
+import { EMPTY_MS, MAX_AGE_MS, MIRROR_ERROR, Room } from "../src/room";
+import { connect, drop, FakeCtx, fakePortal, makeRoom } from "./fakes";
 
-async function joined(room: Room, ctx: FakeCtx, name: string, team = "red", opts: { host?: boolean; sub?: string } = {}) {
-  const c = connect(room, ctx, opts);
-  await c.send({ t: "hello" });
-  await c.send({ t: "join", name, team });
-  const j = c.ws.last("joined");
-  expect(j).toBeTruthy();
-  return { ...c, playerId: j.playerId as string, token: j.token as string };
-}
 const state = (ws: { last: (t: string) => any }) => ws.last("state");
-/** Pick a clue word from the fixture whose top match is a given card type. */
+async function screen(room: Room, ctx: FakeCtx, host: boolean) {
+  const c = connect(room, ctx, { host });
+  await c.send({ t: "hello" });
+  return c;
+}
+/** Scan the display's QR code for `team` on a new phone. */
+async function rep(room: Room, ctx: FakeCtx, host: { ws: { last: (t: string) => any } }, team: string, name = "") {
+  const c = await screen(room, ctx, false);
+  await c.send({ t: "claim-rep", team, token: state(host.ws).repLinks[team], name });
+  const r = c.ws.last("rep");
+  expect(r).toMatchObject({ team });
+  return { ...c, cred: { team, id: r.id as string, secret: r.secret as string } };
+}
+const clue = (word: string, num: number, s: any) => ({ t: "clue", word, num, turn: s.board.turnId });
+/** Pick a clue word from the fixture whose top match is a card of the given team. */
 function clueFor(board: any, team: string): string {
   const byWord: Record<string, string> = { dog: "pet", cat: "pet", apple: "food", bread: "food", cheese: "food", car: "drive", truck: "drive", train: "drive", rain: "weather", snow: "weather", storm: "weather" };
   const card = board.cards.find((c: any) => c.type === team && !c.revealed && byWord[c.w]);
   return card ? byWord[card.w] : "pet";
 }
 
-describe("room durable object", () => {
-  it("deals a board on first hello and asks for a nickname", async () => {
+describe("room durable object (display + team representatives)", () => {
+  it("deals a board on first hello; vectors stay server-side", async () => {
     const { room, ctx } = await makeRoom();
-    const a = connect(room, ctx);
-    await a.send({ t: "hello" });
-    expect(a.ws.last("need-join")).toMatchObject({ reason: "new", seats: [] });
-    const s = state(a.ws);
+    const h = await screen(room, ctx, true);
+    const s = state(h.ws);
+    expect(s.you).toEqual({ host: true, rep: null });
+    expect(s.repLinks.red).toMatch(/^[\w-]{8}$/);
+    expect(s.reps).toEqual({ red: null, blue: null });
     expect(s.board.cards).toHaveLength(25);
-    expect(s.board.cards[0]).not.toHaveProperty("v"); // vectors stay server-side
-    expect(ctx.alarm).toBeGreaterThan(Date.now() + IDLE_MS - 5000);
+    expect(s.board.cards[0]).not.toHaveProperty("v");
+    expect(s).not.toHaveProperty("seats");
+    expect(ctx.alarm).toBe(room.state.openedAt + MAX_AGE_MS);
   });
 
-  it("join -> propose -> confirm: the computer reveals the closest cards and passes the turn", async () => {
+  it("host clue: the computer reveals the closest cards at once and passes the turn; mirrors see it live", async () => {
     const { room, ctx } = await makeRoom();
-    const host = await joined(room, ctx, "Host", "red", { host: true, sub: "host-sub" });
-    const b0 = state(host.ws).board;
-    await host.send({ t: "team", team: b0.turn });
-    const guest = await joined(room, ctx, "Guest", b0.turn);
+    const h = await screen(room, ctx, true);
+    const m = await screen(room, ctx, false);
+    const b0 = state(h.ws).board;
     const word = clueFor(b0, b0.turn);
-    await guest.send({ t: "propose", word, num: 1 });
-    const p = state(host.ws).board.pending;
-    expect(p).toMatchObject({ word, num: 1, team: b0.turn, byName: "Guest" });
-    await guest.send({ t: "confirm" });
-    const b1 = state(guest.ws).board;
-    expect(b1.pending).toBeNull();
+    await h.send(clue(word, 1, state(h.ws)));
+    const b1 = state(h.ws).board;
     expect(b1.cards.filter((c: any) => c.revealed)).toHaveLength(1);
-    expect(b1.clues[0]).toMatchObject({ word, num: 1, by: "Guest" });
+    expect(b1.clues[0]).toMatchObject({ team: b0.turn, word, num: 1 });
     if (!b1.ended) expect(b1.turn).not.toBe(b0.turn);
+    expect(state(m.ws).board).toEqual(b1);
+    expect(state(m.ws).you).toEqual({ host: false, rep: null });
+    expect(state(m.ws).repLinks).toBeNull(); // mirrors never see the QR tokens
   });
 
-  it("rejects unknown clue words, board words and out-of-turn proposals", async () => {
+  it("rejects unknown clue words, board words and bad numbers", async () => {
     const { room, ctx } = await makeRoom();
-    const h = await joined(room, ctx, "H", "red", { host: true, sub: "s" });
+    const h = await screen(room, ctx, true);
     const b = state(h.ws).board;
-    const wrong = await joined(room, ctx, "W", b.turn === "red" ? "blue" : "red");
-    await wrong.send({ t: "propose", word: "pet", num: 1 });
-    expect(wrong.ws.last("error").message).toMatch(/turn/);
-    const right = await joined(room, ctx, "R", b.turn);
-    await right.send({ t: "propose", word: "zzzz", num: 1 });
-    expect(right.ws.last("error").message).toMatch(/Couldn't find this word/);
-    await right.send({ t: "propose", word: b.cards[0].w, num: 1 });
-    expect(right.ws.last("error").message).toMatch(/board/);
-    await right.send({ t: "propose", word: "pet", num: 99 });
-    expect(right.ws.last("error").message).toMatch(/between 1 and/);
+    await h.send(clue("zzzz", 1, state(h.ws)));
+    expect(h.ws.last("error").message).toMatch(/Couldn't find this word/);
+    await h.send(clue(b.cards[0].w, 1, state(h.ws)));
+    expect(h.ws.last("error").message).toMatch(/board/);
+    await h.send(clue("pet", 99, state(h.ws)));
+    expect(h.ws.last("error").message).toMatch(/between 1 and/);
+    expect(room.state.board!.clues).toHaveLength(0);
   });
 
-  it("refresh mid-game restores the same seat, team and board", async () => {
+  it("only the host can send game actions: a mirror's actions are rejected and change nothing", async () => {
     const { room, ctx } = await makeRoom();
-    const h = await joined(room, ctx, "Host", "red", { host: true, sub: "hs" });
+    const h = await screen(room, ctx, true);
+    const m = await screen(room, ctx, false);
+    const before = structuredClone(room.state);
+    h.ws.clear();
+    for (const msg of [
+      { t: "clue", word: "pet", num: 1 },
+      { t: "new-board" },
+      { t: "reset" },
+      { t: "end" },
+      // old seat-based messages are gone for everyone
+      { t: "join", name: "x", team: "red" },
+      { t: "team", team: "blue" },
+    ]) {
+      m.ws.clear();
+      await m.send(msg);
+      expect(m.ws.last("error").message).toBe(MIRROR_ERROR);
+      expect(m.ws.last("state")).toBeUndefined();
+    }
+    expect(room.state.board).toEqual(before.board);
+    expect(room.state.scores).toEqual(before.scores);
+    expect(room.state.ended).toBe(false);
+    expect(h.ws.sent).toEqual([]); // nothing was broadcast
+    await h.send({ t: "join", name: "x" });
+    expect(h.ws.last("error").message).toBe("Unknown message");
+  });
+
+  it("a mirror arriving first only gets the opening deal; it can't re-deal", async () => {
+    const { room, ctx } = await makeRoom();
+    const m = await screen(room, ctx, false);
+    expect(state(m.ws).board.cards).toHaveLength(25);
+    expect(state(m.ws).hostOnline).toBe(false);
+    await m.send({ t: "hello" });
+    expect(room.state.boardNo).toBe(1);
+    const h = await screen(room, ctx, true);
+    expect(state(h.ws).boardNo).toBe(1);
+    expect(state(m.ws).hostOnline).toBe(true);
+  });
+
+  it("host refresh restores everything: same board, scores, history and controls", async () => {
+    const { room, ctx } = await makeRoom();
+    const h = await screen(room, ctx, true);
+    const m = await screen(room, ctx, false);
     const b = state(h.ws).board;
-    const g = await joined(room, ctx, "Guest", b.turn);
-    await g.send({ t: "propose", word: clueFor(b, b.turn), num: 2 });
-    const before = state(h.ws).board;
-    await drop(room, g.ws); // refresh: old socket goes away
-    const again = connect(room, ctx);
-    await again.send({ t: "hello", playerId: g.playerId, token: g.token });
-    expect(again.ws.last("need-join")).toBeUndefined();
-    const s = state(again.ws);
-    expect(s.you.seatId).toBe(g.playerId);
-    expect(s.seats.find((x: any) => x.id === g.playerId)).toMatchObject({ name: "Guest", team: b.turn, connected: true });
-    expect(s.board).toEqual(before); // pending clue survived too
+    await h.send(clue(clueFor(b, b.turn), 2, state(h.ws)));
+    room.state.scores.red = 3;
+    const before = structuredClone(room.state);
+    await drop(room, h.ws); // refresh: old socket goes away
+    expect(state(m.ws).hostOnline).toBe(false);
+    expect(room.state.board).toEqual(before.board); // a drop never changes the game
+    const h2 = await screen(room, ctx, true);
+    const s = state(h2.ws);
+    expect(s.you).toEqual({ host: true, rep: null });
+    expect(s.repLinks).toEqual(before.joinTokens); // same QR codes after a refresh
+    expect(s.board).toEqual(state(m.ws).board);
+    expect(s.board.clues).toHaveLength(1);
+    expect(s.scores).toEqual({ red: 3, blue: 0 });
+    expect(state(m.ws).hostOnline).toBe(true);
+    await h2.send({ t: "new-board" });
+    expect(state(m.ws).boardNo).toBe(2);
+  });
+
+  it("mirror reconnect gets the current state", async () => {
+    const { room, ctx } = await makeRoom();
+    const h = await screen(room, ctx, true);
+    const m = await screen(room, ctx, false);
+    await drop(room, m.ws);
+    const b = state(h.ws).board;
+    await h.send(clue(clueFor(b, b.turn), 1, state(h.ws))); // happens while the mirror is away
+    const m2 = await screen(room, ctx, false);
+    expect(state(m2.ws).board).toEqual(state(h.ws).board);
+    expect(state(m2.ws).board.clues).toHaveLength(1);
+    expect(state(m2.ws).hostOnline).toBe(true);
   });
 
   it("state survives eviction: a new object instance reloads it from storage", async () => {
     const { room, ctx, assets } = await makeRoom();
-    const h = await joined(room, ctx, "Host", "blue", { host: true, sub: "hs" });
+    const h = await screen(room, ctx, true);
     const board = state(h.ws).board;
     const { room: room2 } = await makeRoom(ctx, assets);
     expect(room2.state.board!.cards.map((c) => c.w)).toEqual(board.cards.map((c: any) => c.w));
-    expect(Object.values(room2.state.seats).map((s) => s.name)).toEqual(["Host"]);
   });
 
-  it("a dropped connection only greys the seat out; the game is untouched", async () => {
-    const { room, ctx } = await makeRoom();
-    const h = await joined(room, ctx, "Host", "red", { host: true, sub: "hs" });
-    const b = state(h.ws).board;
-    const g = await joined(room, ctx, "Guest", b.turn);
-    await g.send({ t: "propose", word: clueFor(b, b.turn), num: 1 });
-    const before = structuredClone(room.state);
-    h.ws.clear();
-    await drop(room, g.ws);
-    const s = state(h.ws);
-    expect(s.seats.find((x: any) => x.id === g.playerId)).toMatchObject({ name: "Guest", connected: false });
-    expect(room.state.board).toEqual(before.board);
-    expect(room.state.seats).toEqual(before.seats);
+  it("loads a room stored by the old seat-based version (keeps board and scores)", async () => {
+    const { room, ctx, assets } = await makeRoom();
+    await screen(room, ctx, true);
+    const old = { ...structuredClone(room.state), v: 1, seats: { a: { id: "a" } }, reclaims: [], scores: { red: 1, blue: 2 } } as any;
+    old.board.pending = { team: "red", word: "pet", num: 1 };
+    ctx.data.set("state", old);
+    const { room: room2 } = await makeRoom(ctx, assets);
+    expect(room2.state).toMatchObject({ v: 2, scores: { red: 1, blue: 2 } });
+    expect(room2.state).not.toHaveProperty("seats");
+    expect(room2.state.board).not.toHaveProperty("pending");
   });
 
-  it("leave removes your own seat; kick removes someone else's and closes them", async () => {
+  it("host controls: new board keeps scores, reset clears them, end closes every screen", async () => {
     const { room, ctx } = await makeRoom();
-    const h = await joined(room, ctx, "Host", "red", { host: true, sub: "hs" });
-    const a = await joined(room, ctx, "Leaver", "blue");
-    const k = await joined(room, ctx, "Kicked", "blue");
-    await a.send({ t: "leave" });
-    expect(a.ws.last("left")).toBeTruthy();
-    expect(room.state.seats[a.playerId]).toBeUndefined();
-    expect(a.ws.closed).toBeNull(); // can rejoin from the same tab
-
-    await k.send({ t: "kick", playerId: h.playerId });
-    expect(k.ws.last("error").message).toMatch(/host/i);
-    await h.send({ t: "kick", playerId: k.playerId });
-    expect(k.ws.last("kicked")).toBeTruthy();
-    expect(k.ws.closed?.code).toBe(4001);
-    expect(room.state.seats[k.playerId]).toBeUndefined();
-    // a kicked token no longer resumes anything
-    const back = connect(room, ctx);
-    await back.send({ t: "hello", playerId: k.playerId, token: k.token });
-    expect(back.ws.last("need-join").reason).toBe("seat-gone");
-    expect(state(h.ws).seats.map((s: any) => s.name)).toEqual(["Host"]);
-  });
-
-  it("lost storage: reclaim a disconnected seat with host approval", async () => {
-    const { room, ctx } = await makeRoom();
-    const h = await joined(room, ctx, "Host", "red", { host: true, sub: "hs" });
-    const g = await joined(room, ctx, "Phone", "blue");
-    await drop(room, g.ws);
-    const fresh = connect(room, ctx); // new browser, nothing in localStorage
-    await fresh.send({ t: "hello" });
-    const nj = fresh.ws.last("need-join");
-    expect(nj.seats).toEqual([{ id: g.playerId, name: "Phone", team: "blue" }]);
-    // nickname clash points at reclaiming instead
-    await fresh.send({ t: "join", name: "phone", team: "red" });
-    expect(fresh.ws.last("error").message).toMatch(/reclaim/);
-    await fresh.send({ t: "reclaim", seatId: g.playerId, name: "Phone" });
-    const pend = fresh.ws.last("reclaim-pending");
-    expect(pend.seatName).toBe("Phone");
-    const reqs = state(h.ws).reclaims;
-    expect(reqs).toEqual([{ id: pend.requestId, seatId: g.playerId, seatName: "Phone", name: "Phone" }]);
-    // guests can't approve
-    const other = await joined(room, ctx, "Other", "red");
-    await other.send({ t: "approve", requestId: pend.requestId });
-    expect(other.ws.last("error").message).toMatch(/host/);
-    await h.send({ t: "approve", requestId: pend.requestId });
-    const j = fresh.ws.last("joined");
-    expect(j.playerId).toBe(g.playerId);
-    expect(state(fresh.ws).you.seatId).toBe(g.playerId);
-    // the old token is rotated out, the new one works
-    const old = connect(room, ctx);
-    await old.send({ t: "hello", playerId: g.playerId, token: g.token });
-    expect(old.ws.last("need-join").reason).toBe("bad-token");
-    await drop(room, fresh.ws);
-    const re = connect(room, ctx);
-    await re.send({ t: "hello", playerId: j.playerId, token: j.token });
-    expect(state(re.ws).you.seatId).toBe(g.playerId);
-  });
-
-  it("host can deny a reclaim; connected seats can't be reclaimed", async () => {
-    const { room, ctx } = await makeRoom();
-    const h = await joined(room, ctx, "Host", "red", { host: true, sub: "hs" });
-    const g = await joined(room, ctx, "G", "blue");
-    const x = connect(room, ctx);
-    await x.send({ t: "hello" });
-    await x.send({ t: "reclaim", seatId: g.playerId });
-    expect(x.ws.last("error").message).toMatch(/connected/);
-    await drop(room, g.ws);
-    await x.send({ t: "reclaim", seatId: g.playerId });
-    await h.send({ t: "deny", requestId: x.ws.last("reclaim-pending").requestId });
-    expect(x.ws.last("reclaim-denied")).toBeTruthy();
-    expect(state(h.ws).reclaims).toEqual([]);
-  });
-
-  it("host refresh: re-recognised by session sub, keeps controls, board continues", async () => {
-    const { room, ctx } = await makeRoom();
-    const h = await joined(room, ctx, "Host", "red", { host: true, sub: "host-sub" });
-    const g = await joined(room, ctx, "Guest", "blue");
-    const board = state(h.ws).board;
-    await drop(room, h.ws);
-    // New tab, even with no stored token: cookie says sub == hostSub.
-    const h2 = connect(room, ctx, { host: true, sub: "host-sub" });
-    await h2.send({ t: "hello" });
-    const j = h2.ws.last("joined");
-    expect(j.playerId).toBe(h.playerId);
-    const s = state(h2.ws);
-    expect(s.you).toEqual({ seatId: h.playerId, host: true });
-    expect(s.board).toEqual(board);
-    expect(state(g.ws).seats.find((x: any) => x.id === h.playerId).connected).toBe(true);
-    await h2.send({ t: "new-board" });
-    expect(state(g.ws).boardNo).toBe(2);
-    // a guest presenting the host's token from another browser still is not host
-    const fake = connect(room, ctx, { host: false });
-    await fake.send({ t: "hello", playerId: j.playerId, token: j.token });
-    await fake.send({ t: "new-board" });
-    expect(fake.ws.last("error").message).toMatch(/Only the host/);
-  });
-
-  it("host controls: new board keeps scores, reset clears them, end closes everyone", async () => {
-    const { room, ctx } = await makeRoom();
-    const h = await joined(room, ctx, "Host", "red", { host: true, sub: "hs" });
-    const g = await joined(room, ctx, "G", "red");
-    await g.send({ t: "new-board" });
-    expect(g.ws.last("error").message).toMatch(/Only the host/);
+    const h = await screen(room, ctx, true);
+    const m = await screen(room, ctx, false);
     room.state.scores.red = 2;
     await h.send({ t: "new-board" });
-    expect(state(g.ws)).toMatchObject({ boardNo: 2, scores: { red: 2, blue: 0 } });
+    expect(state(m.ws)).toMatchObject({ boardNo: 2, scores: { red: 2, blue: 0 } });
     await h.send({ t: "reset" });
-    expect(state(g.ws)).toMatchObject({ boardNo: 3, scores: { red: 0, blue: 0 } });
-    expect(Object.keys(room.state.seats)).toHaveLength(2); // reset never removes seats
+    expect(state(m.ws)).toMatchObject({ boardNo: 3, scores: { red: 0, blue: 0 } });
     await h.send({ t: "end" });
-    expect(g.ws.last("ended")).toBeTruthy();
-    expect(g.ws.closed?.code).toBe(4002);
+    expect(m.ws.last("ended")).toBeTruthy();
+    expect(m.ws.closed?.code).toBe(4002);
     const late = connect(room, ctx);
     await late.send({ t: "hello" });
     expect(late.ws.last("ended")).toBeTruthy();
@@ -224,27 +182,279 @@ describe("room durable object", () => {
 
   it("bomb ends the board and scores for the other team", async () => {
     const { room, ctx } = await makeRoom();
-    const h = await joined(room, ctx, "Host", "red", { host: true, sub: "hs" });
+    const h = await screen(room, ctx, true);
     const b = room.state.board!;
     // force bombs onto "dog" and "cat" so the clue "pet" hits one first
     for (const c of b.cards) if (c.w === "dog" || c.w === "cat") c.type = "bomb";
-    await h.send({ t: "team", team: b.turn });
-    await h.send({ t: "propose", word: "pet", num: 1 });
-    await h.send({ t: "confirm" });
+    await h.send(clue("pet", 1, state(h.ws)));
     const s = state(h.ws);
     expect(s.board.ended).toBe(true);
     expect(s.board.winner).not.toBe(b.turn);
     expect(s.scores[s.board.winner]).toBe(1);
+    await h.send(clue("food", 1, state(h.ws)));
+    expect(h.ws.last("error").message).toMatch(/over/);
   });
 
-  it("deletes everything after 12 h idle (alarm)", async () => {
-    const { room, ctx } = await makeRoom();
-    const h = await joined(room, ctx, "Host", "red", { host: true, sub: "hs" });
-    await room.alarm(); // not idle yet: re-armed
+  it("closes 4 h after the room was created, however active it is (hard cap)", async () => {
+    const { room, ctx, portal } = await makeRoom();
+    const created = Date.now() - MAX_AGE_MS + 60_000; // portal created it 3 h 59 min ago
+    await room.fetch(new Request("https://room/ABCD", { headers: { "x-room-code": "ABCD", "x-room-created": String(created) } }));
+    const h = await screen(room, ctx, true);
+    expect(room.state.openedAt).toBe(created);
+    expect(ctx.alarm).toBe(created + MAX_AGE_MS);
+    await room.alarm(); // a minute early: nothing happens
     expect(ctx.data.has("state")).toBe(true);
-    room.state.lastActivity = Date.now() - IDLE_MS - 1;
+    await h.send({ t: "new-board" }); // activity doesn't extend it
+    expect(ctx.alarm).toBe(created + MAX_AGE_MS);
+    room.state.openedAt -= 60_000;
     await room.alarm();
     expect(ctx.data.size).toBe(0);
     expect(h.ws.last("expired")).toBeTruthy();
+    expect(JSON.parse(String(portal.calls[0].init.body))).toEqual({ reason: "idle" }); // closed in the portal too
+  });
+
+  describe("team representatives", () => {
+    it("scanning the QR token binds the phone as that team's representative", async () => {
+      const { room, ctx } = await makeRoom();
+      const h = await screen(room, ctx, true);
+      const m = await screen(room, ctx, false);
+      // a mirror without the token (or with the other team's / a made-up one) can't claim
+      await m.send({ t: "claim-rep", team: "red", token: "nope" });
+      expect(m.ws.last("error").message).toMatch(/no longer valid/);
+      await m.send({ t: "claim-rep", team: "red", token: state(h.ws).repLinks.blue });
+      expect(m.ws.last("error").message).toMatch(/no longer valid/);
+      const r = await rep(room, ctx, h, "red", "  Alice  ");
+      expect(state(r.ws).you).toEqual({ host: false, rep: "red" });
+      expect(state(r.ws).repLinks).toBeNull();
+      expect(state(h.ws).reps).toEqual({ red: { name: "Alice", connected: true }, blue: null });
+      expect(state(m.ws).reps.red).toEqual({ name: "Alice", connected: true });
+      // the slot is taken: a second phone scanning the same code is refused
+      const other = await screen(room, ctx, false);
+      await other.send({ t: "claim-rep", team: "red", token: state(h.ws).repLinks.red });
+      expect(other.ws.last("error").message).toMatch(/already has a representative/);
+      expect(room.state.reps.red!.secretHash).not.toContain(r.cred.secret); // only a hash is stored
+    });
+
+    it("only the current team's rep submits, only on their turn; other screens are refused", async () => {
+      const { room, ctx } = await makeRoom();
+      const h = await screen(room, ctx, true);
+      const red = await rep(room, ctx, h, "red");
+      const blue = await rep(room, ctx, h, "blue");
+      const m = await screen(room, ctx, false);
+      const s0 = state(h.ws);
+      const turn = s0.board.turn as "red" | "blue";
+      const [mine, theirs] = turn === "red" ? [red, blue] : [blue, red];
+      await theirs.send(clue(clueFor(s0.board, turn), 1, s0));
+      expect(theirs.ws.last("error").message).toMatch(/Waiting for/);
+      await m.send(clue(clueFor(s0.board, turn), 1, s0));
+      expect(m.ws.last("error").message).toBe(MIRROR_ERROR);
+      // the host can't jump in while the team's rep is connected
+      await h.send(clue(clueFor(s0.board, turn), 1, s0));
+      expect(h.ws.last("error").message).toMatch(/representative gives the clue/);
+      expect(room.state.board!.clues).toHaveLength(0);
+      await mine.send(clue(clueFor(s0.board, turn), 1, s0));
+      const s1 = state(m.ws);
+      expect(s1.board.clues).toHaveLength(1);
+      expect(s1.board.clues[0].team).toBe(turn);
+      // reps can't use host controls
+      await mine.send({ t: "new-board" });
+      expect(mine.ws.last("error").message).toMatch(/Only the host/);
+      await mine.send({ t: "replace-rep", team: "blue" });
+      expect(mine.ws.last("error").message).toMatch(/Only the host/);
+      if (!s1.board.ended) {
+        // now it's the other team's turn: the first rep is the one refused
+        await mine.send(clue(clueFor(s1.board, s1.board.turn), 1, s1));
+        expect(mine.ws.last("error").message).toMatch(/Waiting for/);
+      }
+    });
+
+    it("double Submit is idempotent (turn id)", async () => {
+      const { room, ctx } = await makeRoom();
+      const h = await screen(room, ctx, true);
+      const s0 = state(h.ws);
+      const r = await rep(room, ctx, h, s0.board.turn);
+      const msg = clue(clueFor(s0.board, s0.board.turn), 1, s0);
+      await Promise.all([r.send(msg), r.send(msg)]); // two taps racing
+      await r.send(msg); // and a late retry
+      expect(room.state.board!.clues).toHaveLength(1);
+      expect(r.ws.sent.filter((x: any) => x.t === "error")).toEqual([]);
+      await r.send({ t: "clue", word: "pet", num: 1 });
+      expect(r.ws.last("error").message).toMatch(/Missing turn/);
+    });
+
+    it("refresh / sleep keeps rep rights via the stored secret; a wrong secret doesn't", async () => {
+      const { room, ctx } = await makeRoom();
+      const h = await screen(room, ctx, true);
+      const s0 = state(h.ws);
+      const team = s0.board.turn;
+      const r = await rep(room, ctx, h, team, "Bo");
+      await drop(room, r.ws);
+      expect(state(h.ws).reps[team]).toEqual({ name: "Bo", connected: false });
+      const again = connect(room, ctx);
+      await again.send({ t: "hello", rep: r.cred });
+      expect(state(again.ws).you.rep).toBe(team);
+      expect(state(h.ws).reps[team].connected).toBe(true);
+      await again.send(clue(clueFor(s0.board, team), 1, s0));
+      expect(room.state.board!.clues).toHaveLength(1);
+      const thief = connect(room, ctx);
+      await thief.send({ t: "hello", rep: { ...r.cred, secret: "guess" } });
+      expect(thief.ws.last("rep-revoked")).toBeTruthy();
+      expect(state(thief.ws).you.rep).toBeNull();
+    });
+
+    it("host fallback: the host submits while the team's rep is absent or disconnected", async () => {
+      const { room, ctx } = await makeRoom();
+      const h = await screen(room, ctx, true);
+      const s0 = state(h.ws);
+      await h.send(clue(clueFor(s0.board, s0.board.turn), 1, s0)); // no rep at all yet
+      expect(room.state.board!.clues).toHaveLength(1);
+      const s1 = state(h.ws);
+      if (s1.board.ended) return;
+      const r = await rep(room, ctx, h, s1.board.turn);
+      await drop(room, r.ws); // rep's phone went to sleep
+      await h.send(clue(clueFor(s1.board, s1.board.turn), 1, s1));
+      expect(room.state.board!.clues).toHaveLength(2);
+    });
+
+    it("host replaces a rep: old phone drops to a mirror, old link dies, new link binds a new phone", async () => {
+      const { room, ctx } = await makeRoom();
+      const h = await screen(room, ctx, true);
+      const s0 = state(h.ws);
+      const team = s0.board.turn;
+      const oldToken = s0.repLinks[team];
+      const r = await rep(room, ctx, h, team);
+      await h.send({ t: "replace-rep", team });
+      expect(r.ws.last("rep-revoked")).toMatchObject({ team });
+      expect(state(r.ws).you.rep).toBeNull();
+      const s1 = state(h.ws);
+      expect(s1.reps[team]).toBeNull();
+      expect(s1.repLinks[team]).not.toBe(oldToken);
+      await r.send(clue(clueFor(s1.board, team), 1, s1));
+      expect(r.ws.last("error").message).toBe(MIRROR_ERROR);
+      // the revoked secret no longer restores anything
+      const back = connect(room, ctx);
+      await back.send({ t: "hello", rep: r.cred });
+      expect(back.ws.last("rep-revoked")).toBeTruthy();
+      await back.send({ t: "claim-rep", team, token: oldToken });
+      expect(back.ws.last("error").message).toMatch(/no longer valid/);
+      const r2 = await rep(room, ctx, h, team, "New");
+      expect(state(h.ws).reps[team]).toEqual({ name: "New", connected: true });
+      await r2.send(clue(clueFor(s1.board, team), 1, state(r2.ws)));
+      expect(room.state.board!.clues).toHaveLength(1);
+    });
+  });
+
+  describe("host on a phone", () => {
+    it("the host can also be a team representative on the same device", async () => {
+      const { room, ctx } = await makeRoom();
+      const tv = await screen(room, ctx, true);
+      const phone = await screen(room, ctx, true); // host's phone, signed in via the portal cookie
+      const s0 = state(phone.ws);
+      expect(s0.you).toEqual({ host: true, rep: null });
+      expect(s0.repLinks).toEqual(state(tv.ws).repLinks); // host phones get the codes too
+      const team = s0.board.turn;
+      await phone.send({ t: "claim-rep", team, token: s0.repLinks[team], name: "Host" });
+      const cred = phone.ws.last("rep");
+      expect(state(phone.ws).you).toEqual({ host: true, rep: team });
+      // rep rights: submits as the representative
+      await phone.send(clue(clueFor(s0.board, team), 1, s0));
+      expect(room.state.board!.clues).toHaveLength(1);
+      // host rights on the same socket
+      await phone.send({ t: "new-board" });
+      expect(state(tv.ws).boardNo).toBe(2);
+      // a refresh keeps both
+      await drop(room, phone.ws);
+      const again = connect(room, ctx, { host: true });
+      await again.send({ t: "hello", rep: { team: cred.team, id: cred.id, secret: cred.secret } });
+      expect(state(again.ws).you).toEqual({ host: true, rep: team });
+    });
+  });
+
+  describe("self clean-up", () => {
+    it("starts the 15-minute timer when the last screen leaves; a reconnect cancels it", async () => {
+      const { room, ctx, portal } = await makeRoom();
+      const h = await screen(room, ctx, true);
+      const m = await screen(room, ctx, false);
+      await drop(room, h.ws);
+      expect(room.state.emptySince).toBeNull(); // a mirror is still there
+      await drop(room, m.ws);
+      expect(room.state.emptySince).not.toBeNull();
+      expect(ctx.alarm).toBeLessThanOrEqual(Date.now() + EMPTY_MS);
+      // phone sleep / refresh: back within 15 minutes
+      const back = await screen(room, ctx, false);
+      expect(room.state.emptySince).toBeNull();
+      await room.alarm(); // the early alarm finds people connected: re-armed, nothing closed
+      expect(ctx.data.has("state")).toBe(true);
+      expect(ctx.alarm).toBe(room.state.openedAt + MAX_AGE_MS);
+      expect(portal.calls).toEqual([]);
+      expect(state(back.ws).board.cards).toHaveLength(25);
+    });
+
+    it("closes after 15 minutes with nobody connected: portal close + storage wiped", async () => {
+      const { room, ctx, portal } = await makeRoom();
+      const h = await screen(room, ctx, true);
+      await drop(room, h.ws);
+      await room.alarm(); // too early: nothing happens
+      expect(ctx.data.has("state")).toBe(true);
+      room.state.emptySince = Date.now() - EMPTY_MS;
+      await room.alarm();
+      expect(portal.calls).toHaveLength(1);
+      const { url, init } = portal.calls[0];
+      expect(url).toBe("https://portal.test/api/rooms/ABCD/close");
+      expect(init.method).toBe("POST");
+      expect((init.headers as Record<string, string>)["X-Room-Close"]).toBe("s3cret");
+      expect(JSON.parse(String(init.body))).toEqual({ reason: "idle" });
+      expect(ctx.data.size).toBe(0);
+      expect(ctx.alarm).toBeNull();
+      const late = connect(room, ctx);
+      await late.send({ t: "hello" });
+      expect(late.ws.last("ended")).toBeTruthy();
+    });
+
+    it("host End room closes immediately for everyone (portal close + wipe); others can't", async () => {
+      const { room, ctx, portal } = await makeRoom();
+      const h = await screen(room, ctx, true);
+      const m = await screen(room, ctx, false);
+      const r = await rep(room, ctx, h, "red");
+      for (const x of [m, r]) {
+        await x.send({ t: "end" });
+        expect(x.ws.last("error")).toBeTruthy();
+      }
+      expect(portal.calls).toEqual([]);
+      await h.send({ t: "end" });
+      expect(JSON.parse(String(portal.calls[0].init.body))).toEqual({ reason: "ended" });
+      for (const x of [h, m, r]) {
+        expect(x.ws.last("ended")).toBeTruthy();
+        expect(x.ws.closed?.code).toBe(4002);
+      }
+      expect(ctx.data.size).toBe(0);
+      expect(ctx.alarm).toBeNull();
+    });
+
+    for (const status of [403, 404, 500, "throw"] as const) {
+      it(`tolerates portal ${status} on close and still wipes the room`, async () => {
+        const { room, ctx, portal } = await makeRoom(undefined, undefined, fakePortal(status));
+        const h = await screen(room, ctx, true);
+        await h.send({ t: "end" });
+        expect(portal.calls).toHaveLength(1);
+        expect(h.ws.last("ended")).toBeTruthy();
+        expect(ctx.data.size).toBe(0);
+      });
+    }
+
+    it("a reused room code (new portal createdAt) starts a clean room", async () => {
+      const { room, ctx } = await makeRoom();
+      const hdr = (created: string) => new Request("https://room/ABCD", { headers: { "x-room-code": "ABCD", "x-room-created": created } });
+      await room.fetch(hdr("1000"));
+      const h = await screen(room, ctx, true);
+      room.state.scores.red = 4;
+      await h.send({ t: "new-board" });
+      await room.fetch(hdr("1000")); // same room: untouched
+      expect(room.state.scores.red).toBe(4);
+      await room.fetch(hdr("2000")); // the code now belongs to a new room
+      expect(room.state.scores.red).toBe(0);
+      expect(room.state.board).toBeNull();
+      expect(room.state.roomCreated).toBe("2000");
+    });
   });
 });

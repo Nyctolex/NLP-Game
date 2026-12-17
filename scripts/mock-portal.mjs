@@ -1,6 +1,8 @@
 // Local stand-in for the portal (play.thealexden.com) while developing:
 //   GET  /auth/jwks.json           public key of a throwaway Ed25519 key
 //   GET  /api/rooms/:code          rooms registry (ABCD exists, host sub "host-sub")
+//   DELETE /api/rooms/:code        closes a room (host session only)
+//   POST /api/rooms/:code/close    closes a room (the game Worker; X-Room-Close secret)
 //   POST /api/rooms                creates a codenames room for the session's sub
 //   GET  /mock/login?sub=..&name=.. sets alexden_session (cookies ignore ports, so it
 //                                  is sent to wrangler dev on 127.0.0.1:18787 as well)
@@ -35,6 +37,25 @@ createServer(async (req, res) => {
   if (url.pathname === "/auth/jwks.json") return send(res, 200, { keys: [jwk] });
   const m = url.pathname.match(/^\/api\/rooms\/([A-Z0-9]+)$/);
   if (m && req.method === "GET") return rooms.has(m[1]) ? send(res, 200, rooms.get(m[1])) : send(res, 404, { error: "not found" });
+  const close = url.pathname.match(/^\/api\/rooms\/([A-Z0-9]+)\/close$/);
+  if (close && req.method === "POST") {
+    if (req.headers["x-room-close"] !== (process.env.ROOM_CLOSE_SECRET || "local-room-close")) return send(res, 403, { error: "forbidden" });
+    console.log("room closed", close[1]);
+    rooms.delete(close[1]);
+    res.writeHead(204);
+    return res.end();
+  }
+  if (m && req.method === "DELETE") {
+    const cookie = /alexden_session=([^;]+)/.exec(req.headers.cookie || "")?.[1];
+    try {
+      const { payload } = await jwtVerify(cookie || "", jwks, { issuer: "https://play.thealexden.com", audience: "play" });
+      if (rooms.get(m[1])?.hostSub !== payload.sub) return send(res, 403, { error: "only the room's host can close it" });
+      rooms.delete(m[1]);
+      return send(res, 200, { ok: true });
+    } catch {
+      return send(res, 401, { error: "sign in first" });
+    }
+  }
   if (url.pathname === "/api/rooms" && req.method === "POST") {
     const cookie = /alexden_session=([^;]+)/.exec(req.headers.cookie || "")?.[1];
     try {

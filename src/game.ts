@@ -3,8 +3,9 @@ import { boardColours, type CardType, type DeckEntry, type Team } from "./deck";
 import { cosine, rankClosest, vecFromBase64 } from "./vectors";
 
 export interface Card { w: string; d: string[]; v: string; type: CardType; revealed: boolean }
-export interface Clue { team: Team; word: string; num: number; by: string; guesses: string[]; at: number }
-export interface Pending { team: Team; word: string; num: number; by: string; byName: string; v: string }
+export interface Clue { team: Team; word: string; num: number; guesses: string[]; at: number }
+/** A clue the host typed, with the clue word's vector (base64 int8). */
+export interface ClueInput { team: Team; word: string; num: number; v: string }
 export interface Board {
   id: number;
   cards: Card[];
@@ -14,7 +15,6 @@ export interface Board {
   winner: Team | null;
   endingReason: string;
   clues: Clue[];
-  pending: Pending | null;
 }
 
 export const other = (t: Team): Team => (t === "red" ? "blue" : "red");
@@ -32,7 +32,6 @@ export function newBoard(id: number, words: DeckEntry[], rand: () => number = Ma
     winner: null,
     endingReason: "",
     clues: [],
-    pending: null,
   };
 }
 
@@ -40,9 +39,9 @@ export function remaining(board: Board, team: Team): number {
   return board.cards.filter((c) => c.type === team && !c.revealed).length;
 }
 
-/** Validation shared by propose/confirm. Returns an error message or null. */
+/** Validation of a clue before it is applied. Returns an error message or null. */
 export function clueError(board: Board, word: string, num: number): string | null {
-  if (board.ended) return "This board is over. Ask the host for a new board.";
+  if (board.ended) return "This board is over. Start a new game.";
   const unrevealed = board.cards.filter((c) => !c.revealed).length;
   if (!Number.isInteger(num) || num < 1 || num > unrevealed) return `Number must be between 1 and ${unrevealed}.`;
   if (board.cards.some((c) => !c.revealed && c.w === word)) return "The clue can't be a word on the board.";
@@ -54,7 +53,7 @@ export function clueError(board: Board, word: string, num: number): string | nul
  * reveal the `num` closest, best first (legacy behaviour reveals all of them). A bomb
  * ends the game immediately; otherwise the turn passes to the other team.
  */
-export function applyClue(board: Board, clue: Pending, at = Date.now()): Board {
+export function applyClue(board: Board, clue: ClueInput, at = Date.now()): Board {
   const cvec = vecFromBase64(clue.v);
   const open = board.cards.filter((c) => !c.revealed).map((c) => ({ word: c.w, vec: vecFromBase64(c.v) }));
   const picks = rankClosest(cvec, open, clue.num);
@@ -89,9 +88,8 @@ export function applyClue(board: Board, clue: Pending, at = Date.now()): Board {
     ended,
     winner,
     endingReason,
-    pending: null,
     turn: ended ? board.turn : other(board.turn),
-    clues: [...board.clues, { team: clue.team, word: clue.word, num: clue.num, by: clue.byName, guesses, at }],
+    clues: [...board.clues, { team: clue.team, word: clue.word, num: clue.num, guesses, at }],
   };
 }
 

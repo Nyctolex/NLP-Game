@@ -1,47 +1,41 @@
-// Room connection: one WebSocket to the room's Durable Object, with seat resume,
-// auto-reconnect (backoff), heartbeat, and wake-up handling for phones.
+// Room connection: one WebSocket to the room's Durable Object with auto-reconnect
+// (backoff), heartbeat and wake-up handling. The server decides each connection's role:
+// host (portal session cookie), team representative (the secret this phone was given
+// when it scanned the display's QR code, kept in localStorage) or read-only mirror.
+// It sends the full state on every (re)connect.
 import { useCallback, useEffect, useRef, useState } from "react";
 
-const key = (code) => `codenames:seat:${code}`;
-
-export function loadSeat(code) {
-  for (const store of [localStorage, sessionStorage]) {
+const repKey = (code) => `codenames:rep:${code}`;
+const stores = () => {
+  const out = [];
+  try { out.push(localStorage); } catch { /* blocked */ }
+  try { out.push(sessionStorage); } catch { /* blocked */ }
+  return out;
+};
+function loadRep(code) {
+  for (const s of stores()) {
     try {
-      const v = JSON.parse(store.getItem(key(code)) || "null");
-      if (v && v.playerId && v.token) return v;
-    } catch {
-      /* storage blocked */
-    }
+      const v = JSON.parse(s.getItem(repKey(code)) || "null");
+      if (v && v.team && v.id && v.secret) return v;
+    } catch { /* blocked or corrupt */ }
   }
   return null;
 }
-function saveSeat(code, seat) {
-  for (const store of [localStorage, sessionStorage]) {
-    try {
-      store.setItem(key(code), JSON.stringify(seat));
-    } catch {
-      /* storage blocked */
-    }
-  }
+function saveRep(code, cred) {
+  for (const s of stores()) try { s.setItem(repKey(code), JSON.stringify(cred)); } catch { /* blocked */ }
 }
-function clearSeat(code) {
-  for (const store of [localStorage, sessionStorage]) {
-    try {
-      store.removeItem(key(code));
-    } catch {
-      /* storage blocked */
-    }
-  }
+function clearRep(code) {
+  for (const s of stores()) try { s.removeItem(repKey(code)); } catch { /* blocked */ }
 }
 
-const TERMINAL = new Set(["kicked", "ended", "notfound"]);
+const TERMINAL = new Set(["ended", "notfound"]);
 
 /** Host whose portal session expired: refresh it and come back here. */
 function refreshHostSession() {
   location.href = `/auth/refresh?return=${encodeURIComponent(location.pathname + location.search)}`;
 }
 
-/** GET room info. Returns "notfound" | "ended" | "refresh" | "ok" | "offline". */
+/** GET room info. Returns "notfound" | "ended" | "refresh" | "ok" | "offline" (+ signedIn). */
 async function checkRoom(code) {
   try {
     const r = await fetch(`/codenames/api/rooms/${code}`, { credentials: "same-origin" });
@@ -50,23 +44,43 @@ async function checkRoom(code) {
     const info = await r.json();
     if (info.ended) return "ended";
     if (info.hostSessionExpired) return "refresh";
-    return "ok";
+    return info.signedIn ? "ok" : "ok-guest";
   } catch {
     return "offline";
   }
 }
 
+/**
+ * A phone without a session cookie may still belong to the host (e.g. they scanned the
+ * watch code): ask the portal once, silently, to renew the session from its refresh
+ * cookie. POST never redirects, so a real guest just gets a 401. Guarded per room.
+ */
+async function trySilentRefresh(code) {
+  const key = `codenames:refresh-tried:${code}`;
+  try {
+    if (sessionStorage.getItem(key)) return false;
+    sessionStorage.setItem(key, "1");
+  } catch {
+    return false; // no storage: no loop guard, so don't try
+  }
+  try {
+    const r = await fetch("/auth/refresh", { method: "POST", credentials: "same-origin", headers: { accept: "application/json" } });
+    return r.ok && (r.headers.get("content-type") || "").includes("json") && (await r.json()).ok === true;
+  } catch {
+    return false;
+  }
+}
+
 export function useRoom(code) {
-  const [status, setStatus] = useState("connecting"); // connecting | open | reconnecting | kicked | ended | notfound | error
+  const [status, setStatus] = useState("connecting"); // connecting | open | reconnecting | ended | notfound
   const [state, setState] = useState(null);
-  const [needJoin, setNeedJoin] = useState(null); // {seats, host, reason}
-  const [reclaim, setReclaim] = useState(null); // {state:"pending"|"denied", seatName}
   const [toast, setToast] = useState(null);
+  const [lastError, setLastError] = useState(null);
+  const [signedIn, setSignedIn] = useState(false);
   const wsRef = useRef(null);
   const statusRef = useRef(status);
   const attempts = useRef(0);
   const timers = useRef({});
-  const hostCheck = useRef(false);
   statusRef.current = status;
 
   const send = useCallback((msg) => {
@@ -76,6 +90,17 @@ export function useRoom(code) {
       return true;
     }
     return false;
+  }, []);
+
+  const showToast = useCallback((message) => {
+    setToast(message);
+    clearTimeout(timers.current.toast);
+    timers.current.toast = setTimeout(() => setToast(null), 4500);
+  }, []);
+
+  const end = useCallback(() => {
+    statusRef.current = "ended";
+    setStatus("ended");
   }, []);
 
   const connect = useCallback(() => {
@@ -91,8 +116,8 @@ export function useRoom(code) {
     ws.onopen = () => {
       attempts.current = 0;
       setStatus("open");
-      const seat = loadSeat(code);
-      ws.send(JSON.stringify({ t: "hello", ...(seat ? { playerId: seat.playerId, token: seat.token } : {}) }));
+      const rep = loadRep(code);
+      ws.send(JSON.stringify({ t: "hello", ...(rep ? { rep } : {}) }));
       clearInterval(timers.current.ping);
       timers.current.ping = setInterval(() => {
         // Detect dead connections (network switch, NAT timeout) and reconnect.
@@ -102,11 +127,8 @@ export function useRoom(code) {
     };
 
     ws.onmessage = (ev) => {
-      if (ev.data === "pong") {
-        lastPong = Date.now();
-        return;
-      }
       lastPong = Date.now();
+      if (ev.data === "pong") return;
       let m;
       try {
         m = JSON.parse(ev.data);
@@ -114,50 +136,23 @@ export function useRoom(code) {
         return;
       }
       switch (m.t) {
-        case "state": {
-          // Our seat is the host's seat but this connection isn't host: the session
-          // cookie expired mid-game. Confirm with the server, then refresh it.
-          const mine = m.seats.find((x) => x.id === m.you.seatId);
-          if (mine && mine.host && !m.you.host && !hostCheck.current) {
-            hostCheck.current = true;
-            checkRoom(code).then((r) => r === "refresh" && refreshHostSession());
-          }
+        case "state":
           setState(m);
-          if (m.you.seatId) setNeedJoin(null);
           break;
-        }
-        case "joined":
-          saveSeat(code, { playerId: m.playerId, token: m.token, name: m.name });
-          setNeedJoin(null);
-          setReclaim(null);
+        case "rep":
+          saveRep(code, { team: m.team, id: m.id, secret: m.secret });
           break;
-        case "need-join":
-          if (m.reason !== "new") clearSeat(code);
-          setNeedJoin({ seats: m.seats, host: m.host, reason: m.reason });
-          break;
-        case "left":
-          clearSeat(code);
-          send({ t: "hello" });
-          break;
-        case "kicked":
-          clearSeat(code);
-          setStatus("kicked");
+        case "rep-revoked":
+          if (loadRep(code)) showToast(`This phone is no longer the ${m.team === "blue" ? "Blue" : "Red"} representative.`);
+          clearRep(code);
           break;
         case "ended":
         case "expired":
-          clearSeat(code);
-          setStatus("ended");
-          break;
-        case "reclaim-pending":
-          setReclaim({ state: "pending", seatName: m.seatName });
-          break;
-        case "reclaim-denied":
-          setReclaim({ state: "denied" });
+          end();
           break;
         case "error":
-          setToast(m.message);
-          clearTimeout(timers.current.toast);
-          timers.current.toast = setTimeout(() => setToast(null), 4000);
+          setLastError({ message: m.message, at: Date.now() });
+          showToast(m.message);
           break;
         default:
       }
@@ -179,7 +174,7 @@ export function useRoom(code) {
         connect();
       }, delay);
     };
-  }, [code, send]);
+  }, [code, end, showToast]);
 
   useEffect(() => {
     let cancelled = false;
@@ -188,9 +183,10 @@ export function useRoom(code) {
       if (cancelled) return;
       if (r === "notfound" || r === "ended") return setStatus(r);
       if (r === "refresh") return refreshHostSession();
-      connect();
+      setSignedIn(r === "ok" || (r === "ok-guest" && (await trySilentRefresh(code))));
+      if (!cancelled) connect();
     })();
-    // Phones: wake from sleep / tab back in front / network change -> reconnect now.
+    // Sleep / tab back in front / network change -> reconnect now.
     const wake = () => {
       const ws = wsRef.current;
       if (!ws || ws.readyState === WebSocket.CLOSED || ws.readyState === WebSocket.CLOSING) {
@@ -219,13 +215,12 @@ export function useRoom(code) {
     };
   }, [code, connect]);
 
-  const rejoin = useCallback(() => {
-    clearSeat(code);
-    setStatus("connecting");
-    statusRef.current = "connecting";
-    setNeedJoin(null);
-    connect();
-  }, [code, connect]);
+  /** Host: end the room now. The room closes itself in the portal and on every screen. */
+  const endRoom = useCallback(() => {
+    send({ t: "end" });
+  }, [send]);
 
-  return { status, state, needJoin, reclaim, toast, send, rejoin };
+  const claimRep = useCallback((team, token, name) => send({ t: "claim-rep", team, token, name }), [send]);
+
+  return { status, state, toast, lastError, signedIn, send, endRoom, claimRep };
 }
