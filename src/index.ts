@@ -58,12 +58,15 @@ export async function handleApi(req: Request, env: Env, url: URL): Promise<Respo
     const store = await vectors(env);
     const clue = await store.get(word);
     if (!clue) return new Response("No similar words found", { status: 400 });
-    const cands: { word: string; vec: Vec }[] = [];
-    for (const raw of words) {
-      const w = normaliseWord(raw);
-      const v = w && (await store.get(w));
-      if (w && v) cands.push({ word: w, vec: v });
-    }
+    // Shards are fetched in parallel (one small static asset per distinct shard).
+    const found = await Promise.all(
+      words.map(async (raw) => {
+        const w = normaliseWord(raw);
+        const vec = w ? await store.get(w) : null;
+        return w && vec ? { word: w, vec } : null;
+      }),
+    );
+    const cands = found.filter((c): c is { word: string; vec: Vec } => c !== null);
     return json({ closetWords: rankClosest(clue, cands, num) });
   }
 

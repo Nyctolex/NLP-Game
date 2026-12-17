@@ -92,13 +92,21 @@ export class VectorStore {
   private cache = new Map<number, Map<string, Vec>>();
   constructor(private meta: VecMeta, private fetchBin: FetchBin, private maxShards = 64) {}
 
+  private inflight = new Map<number, Promise<Map<string, Vec> | null>>();
+
   async get(word: string): Promise<Vec | null> {
     const shard = fnv1a(word) % this.meta.shards;
     let map = this.cache.get(shard);
     if (!map) {
-      const buf = await this.fetchBin(`/codenames/data/vec/${shard}.bin`);
-      if (!buf) return null;
-      map = parseShard(buf, this.meta.dim);
+      // De-duplicate concurrent loads of the same shard.
+      let p = this.inflight.get(shard);
+      if (!p) {
+        p = this.fetchBin(`/codenames/data/vec/${shard}.bin`).then((buf) => (buf ? parseShard(buf, this.meta.dim) : null));
+        this.inflight.set(shard, p);
+      }
+      const loaded = await p.finally(() => this.inflight.delete(shard));
+      if (!loaded) return null;
+      map = loaded;
       if (this.cache.size >= this.maxShards) this.cache.delete(this.cache.keys().next().value!);
       this.cache.set(shard, map);
     }
