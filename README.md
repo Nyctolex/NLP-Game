@@ -47,8 +47,9 @@ TV and on the phones, carries a corner badge with its owner: **red ◆** and **b
 the teams, **beige ○** for neutral and **black ✕** for the assassin (the shapes keep it
 readable without colour). The TV sidebar has a one-line legend. A revealed card flips over to
 a face in its colour with a pattern. Click a card on the big screen to see its WordNet
-definitions. The look (a 1960s machine room: punch cards, a reading tray, the Machine's
-lamp) is described in [client/DESIGN.md](client/DESIGN.md).
+definitions. The look ("High Stakes": a casino heist with an emerald felt table, ivory
+word cards, poker chips and the Machine as a sly eye in a top hat) is described in
+[client/DESIGN.md](client/DESIGN.md).
 
 Every game is SFW: the deck is filtered offline (see Data pipeline) and there is no NSFW
 option.

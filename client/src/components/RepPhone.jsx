@@ -5,7 +5,8 @@ import JoinPanel from "./JoinPanel";
 import HostControls from "./HostControls";
 import Modal, { Rules } from "./Modal";
 import { AllGames } from "./Nav";
-import { TypeBadge, TypeIcon } from "./Icons";
+import { Chip, TypeBadge } from "./Icons";
+import { FitText } from "../lib/fit";
 import { endReason, other, pendingClue, rejectedClue, TEAM_NAME, wordsLeft } from "../lib/game";
 import { useRevealSequence } from "../lib/reveal";
 import { buzz, useChange, useCountUp } from "../lib/motion";
@@ -15,12 +16,24 @@ function PhoneScores({ state }) {
   const b = useCountUp(state.scores.blue);
   return (
     <div className="phone-score" aria-label={`Games won: Red ${state.scores.red}, Blue ${state.scores.blue}`}>
-      <span className={`ps ps-red ${r.pop ? "pop" : ""}`}>
-        <TypeIcon type="red" /> {r.shown}
-      </span>
-      <span className={`ps ps-blue ${b.pop ? "pop" : ""}`}>
-        <TypeIcon type="blue" /> {b.shown}
-      </span>
+      <Chip tone="red" className={r.pop ? "pop" : ""}>
+        {r.shown}
+      </Chip>
+      <Chip tone="blue" className={b.pop ? "pop" : ""}>
+        {b.shown}
+      </Chip>
+    </div>
+  );
+}
+
+/** A proposed clue on an ivory envelope with its number as a gold chip. */
+function Envelope({ word, num }) {
+  return (
+    <div className="envelope small">
+      <FitText className="env-word">{word}</FitText>
+      <Chip tone="gold" className="env-chip">
+        {num}
+      </Chip>
     </div>
   );
 }
@@ -31,8 +44,8 @@ function PhoneLast({ board }) {
   const type = (w) => board.cards.find((c) => c.w === w)?.type;
   return (
     <section className="phone-last" aria-label="Last clue">
-      <span className={`ink-${last.team} phone-last-clue`}>
-        <TypeIcon type={last.team} /> {last.word} <span className="num">{last.num}</span>
+      <span className="phone-last-clue">
+        Last heist: <TypeBadge type={last.team} /> {last.word} <Chip tone={last.team}>{last.num}</Chip>
       </span>
       {last.guesses.map((w) => (
         <span key={w} className="mini-pick">
@@ -107,22 +120,24 @@ export default function RepPhone({ code, room, onBigScreen }) {
         </div>
       </>
     );
-  else if (b.revealing) status = <div className="status-big">The Machine is guessing…</div>;
+  else if (b.revealing) status = <div className="status-big">The Machine is cracking the table…</div>;
   else if (mine)
     status = (
       <>
-        <div className="status-big">Waiting for {TEAM_NAME[other(team)]} to approve</div>
-        <div className="status-sub">
-          You sent <b className="clue-chip">{p.word}</b> for {p.num}.
+        <div className="status-kicker">
+          <TypeBadge type={team} /> You proposed
         </div>
+        <Envelope word={p.word} num={p.num} />
+        <div className="status-sub">Waiting for {TEAM_NAME[other(team)]} to approve.</div>
       </>
     );
   else if (judging)
     status = (
       <>
-        <div className="status-big">
-          {TEAM_NAME[p.team]} proposes <span className="clue-chip">{p.word}</span> <span className="num">{p.num}</span>
+        <div className="status-kicker">
+          <TypeBadge type={p.team} /> {TEAM_NAME[p.team]} proposes
         </div>
+        <Envelope word={p.word} num={p.num} />
         <div className="status-sub">Approve it unless it's too close to a word on the board: the same root, or part of a word.</div>
       </>
     );
@@ -151,17 +166,23 @@ export default function RepPhone({ code, room, onBigScreen }) {
       <div className="phone-nav">
         <AllGames live />
         {state.you.host && <span className="chip">Host</span>}
+        <span className="phone-code">
+          Room <b>{code}</b>
+        </span>
       </div>
       <header className="phone-plate">
         <TypeBadge type={team} />
         <div className="phone-who">
           <div className="phone-role">{TEAM_NAME[team]} representative</div>
-          <div className="phone-room">Room {code}</div>
+          <div className="phone-room">You judge {TEAM_NAME[other(team)]}'s clues</div>
         </div>
         <PhoneScores state={state} />
       </header>
 
-      <section className={`phone-status ${myTurn ? "go" : ""} ${rej && myTurn ? "rejected" : ""} ${judging ? "judge" : ""}`} aria-live="polite">
+      <section
+        className={`phone-status ${myTurn ? `go sc-${team}` : ""} ${rej && myTurn ? "rejected" : ""} ${p ? `judging sc-${p.team}` : ""}`}
+        aria-live="polite"
+      >
         {status}
       </section>
 
@@ -200,16 +221,19 @@ export function HostPhone({ code, room, onBigScreen }) {
       <div className="phone-nav">
         <AllGames live />
         <span className="chip">Host</span>
+        <span className="phone-code">
+          Room <b>{code}</b>
+        </span>
       </div>
       <header className="phone-plate">
         <div className="phone-who">
           <div className="phone-role">Codenames vs The Machine</div>
-          <div className="phone-room">Room {code}</div>
+          <div className="phone-room">Host</div>
         </div>
         <PhoneScores state={state} />
       </header>
 
-      <section className={`phone-status ${b && !b.ended ? `sc-${b.turn}` : ""}`} aria-live="polite">
+      <section className={`phone-status ${b && !b.ended ? `sc-${p ? p.team : b.turn}` : ""} ${p ? "judging" : ""}`} aria-live="polite">
         {!b ? (
           <div className="status-big">Dealing…</div>
         ) : b.ended ? (
@@ -218,18 +242,19 @@ export function HostPhone({ code, room, onBigScreen }) {
             <div className="status-sub">{endReason(b)}</div>
           </>
         ) : b.revealing ? (
-          <div className="status-big">The Machine is guessing…</div>
+          <div className="status-big">The Machine is cracking the table…</div>
         ) : p ? (
           <>
-            <div className="status-big">
-              {TEAM_NAME[p.team]} proposes <span className="clue-chip">{p.word}</span> <span className="num">{p.num}</span>
+            <div className="status-kicker">
+              <TypeBadge type={p.team} /> {TEAM_NAME[p.team]} proposes
             </div>
+            <Envelope word={p.word} num={p.num} />
             <div className="status-sub">Waiting for {TEAM_NAME[other(p.team)]} to approve. You can decide for them below.</div>
           </>
         ) : (
           <>
-            <div className={`status-big ink-${b.turn}`}>
-              <TypeIcon type={b.turn} /> {TEAM_NAME[b.turn]}'s turn
+            <div className="status-big">
+              <TypeBadge type={b.turn} /> {TEAM_NAME[b.turn]}'s turn
             </div>
             <div className="status-sub">
               {rep?.connected

@@ -1,6 +1,6 @@
 import React, { useEffect } from "react";
 import { QrCode } from "../lib/qr";
-import { TypeBadge } from "./Icons";
+import { MachineEye, TypeBadge } from "./Icons";
 import { AllGames } from "./Nav";
 import { GAME_NAME, prettyLink, repLink, TEAM_NAME, watchLink } from "../lib/game";
 
@@ -63,9 +63,11 @@ export default function JoinPanel({ code, state, send, open, onClose }) {
         </button>
       </header>
       <div className="lobby-head">
-        <div>
+        <MachineEye mood="sly" className="lobby-eye" />
+        <div className="lobby-intro">
           <h1 className="lobby-title">
-            Codenames <span>vs The Machine</span>
+            <span className="title-name">Codenames</span>
+            <span className="title-sub">vs The Machine</span>
           </h1>
           <p className="lobby-lead">
             Each team picks one representative to scan their team's code. Their phone sends the team's clues and approves the

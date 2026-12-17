@@ -1,119 +1,148 @@
-# Codenames vs The Machine: design direction
+# Codenames vs The Machine: design direction ("High Stakes")
 
 ## World
 
-**Setting.** The night shift in a 1960s machine room. The Machine is a room-sized card
-reader. Each word sits on a punch card in its input tray. A team's clue goes in on the
-teletype, the reading head sweeps the tray, and the Machine flips the cards it thinks
-match. Everyone else in the room watches the tray (the TV). Each team's representative
-holds the operator's console (their phone).
+**Setting.** A casino heist after midnight. The board is a high-stakes table. The two
+teams are rival crews, each with a fixer (the team's representative, on their phone)
+who feeds the Machine its clue. The Machine is the safecracker everyone needs: a sly AI
+eye in a top hat and monocle. It "cracks" the cards it thinks match and sets off the
+alarm when it guesses wrong. Everyone else in the room watches the table (the TV).
 
 **Materials.**
-- Painted steel: the machine cabinet. Deep blue-green enamel with faint panel seams and
-  a little grain. It is the page background on every screen.
-- Card stock: cool ivory punch cards with a clipped corner, a row of punched slots
-  (a different pattern for each word) and a darker bottom edge for thickness.
-- Ink stamps: a revealed card turns over to a stamped face in its type colour, with a
-  pattern and a corner badge.
-- Lamp glass: one yellow indicator lamp is the Machine's voice. It is the only accent.
-- Dot-matrix print: anything the Machine says (the clue readout, its picks, the room
-  code) is printed in a dot-matrix face.
+- The room: midnight navy with a faint gold art-deco fan wallpaper. Two soft
+  searchlights sway across the top of the TV.
+- The table: emerald felt with a little grain, set in a dark wood rim with a gold edge.
+- Word cards: ivory card stock with a thin gold-foil inner border and a sheen. The words
+  are set in Bebas Neue.
+- Gold: buttons, rims, the room code plate, "PICK n" tags. Neon pink is used only for
+  the Machine (its glow, its tagline) and the focus ring.
+- Poker chips: every number that matters (words left, games won on phones, the clue's
+  number, the rules' step numbers) is a chip with white edge spots.
 
-**Signature element: the reading head.** Before each pick, a yellow scan beam crosses
-the card and the card lifts. Then it flips over to its stamp. The lamp pulses while the
-Machine is "reading the board". Nothing else in the Den looks like this.
+**Signature moment: the Machine cases the table.** Two searchlight beams sweep the felt
+while the eye narrows ("Casing the table…"). For each pick, one beam locks onto a card:
+the card lifts and rings white, the rest of the table irises down to dark, the eye opens
+wide. Then the card flips over with a foil glint and gets a "PICK n" tag. The eye winks on
+a hit ("Cracked") and widens with a red alarm flash on a miss ("Alarm").
 
-Not used: the commercial board game's art, card frames, agent portraits, logo, box style
-or typefaces. The cards here are punch cards, not dossiers.
+All art is original: the eye, the chips, the card frames, the patterns. No casino brand,
+no playing-card court art, nothing from the commercial board game (art, frames, agent
+portraits, logo, box style or typefaces).
 
-## Type
+## Type (self-hosted with @fontsource, exact versions in package.json)
 
 | Role | Face | Setting |
 | --- | --- | --- |
-| UI, body, headings, card words | Archivo Variable (self-hosted, `@fontsource-variable/archivo`, wdth 62–125) | body wdth 100, wght 450; headings wdth 118, wght 850; card words wdth 72–84, wght 800, uppercase, no extra tracking |
-| The Machine's voice | Doto Variable (self-hosted, `@fontsource-variable/doto`) | wght 800–900; clue readout, picks, room code, score digits |
+| Title, the Machine's name, modal titles, the "Jackpot" plate | Limelight (`@fontsource/limelight`) | gold gradient fill with a drop shadow; never for body text |
+| Card words, panel headings, big numbers, room code, phone buttons | Bebas Neue (`@fontsource/bebas-neue`) | uppercase, letter-spacing 0.02–0.05em |
+| Body, labels, buttons, the Machine's lines | Outfit (`@fontsource-variable/outfit`) | 500–800, no thin weights |
 
-Card words on the TV are fitted to the card: 3.8vh (41px at 1080p) for most words, at least
-3.2vh up to 12 letters; only the rare 13–14 letter words drop to about 2.7vh. Status text is at least 2.3vh. No thin weights and no tracked-out all-caps labels.
+**Card words** on the TV are 4.6vh (50px at 1080p) and never below 3.2vh. A word that
+doesn't fit first gets a horizontal squeeze (`scaleX`, down to 0.8); only then does it get
+smaller (to the 3.2vh floor), then squeezes further. `lib/fit.jsx` (`FitText`) measures
+each word against its card; the floor is the registered custom property `--wmin`. Phones
+use the same rule with a 10px floor. Status text on the TV is at least 2.1vh.
 
 ## Palette tokens (`client/src/styles.css`, `:root`)
 
 | Token | Hex | Use |
 | --- | --- | --- |
-| `--steel-800` | `#173139` | page (cabinet enamel) |
-| `--steel-950` | `#0c1d23` | the card tray (recessed) |
-| `--steel-700` / `--steel-600` | `#1f3e47` / `#2b5360` | panels / seams and rules |
-| `--ink` / `--muted` | `#eef3ef` / `#a9c2c6` | text on steel (muted is 7.3:1) |
-| `--stock` | `#e6e9e2` | unrevealed card (cool ivory, not beige) |
-| `--lamp` | `#f6cf3c` | the Machine: lamp, scan beam, focus ring, primary buttons |
-| `--red` | `#d9362c` | Red team (white text 4.65:1) |
-| `--blue` | `#2147b0` | Blue team (white text 8.1:1) |
-| `--beige` | `#cdbf9a` | neutral (ink text 8:1) |
-| `--bomb` | `#121518` | assassin (with lamp-yellow hazard stripes) |
+| `--night` / `--midnight` / `--navy` | `#070b22` / `#0f1a45` / `#18265e` | the room, panels |
+| `--violet` | `#1b1450` | the Machine's panel, the watch card |
+| `--felt` / `--felt-hi` / `--felt-lo` | `#0e6b4f` / `#18925f` / `#073d2d` | the table |
+| `--wood` | `#3a2410` | table rim (with a 3px `--gold` edge) |
+| `--gold` (`-hi`, `-mid`, `-lo`) | `#f2c14e` | buttons, rims, tags, room code |
+| `--neon` / `--neon-soft` | `#ff4fd8` / `#ffd0f3` | the Machine only, focus ring, "Alarm" tags |
+| `--ivory` / `--ink` | `#fbf4e2` / `#141026` | cards, envelopes / text on them |
+| `--red` (`-hi`, `-lo`) | `#e3263a` | Red team |
+| `--blue` (`-hi`, `-lo`), `--blue-panel` | `#2e7bff`, `#1f5fd6` | Blue team (panels use the darker `--blue-panel` → `--blue-deep` for white text) |
+| `--beige` / `--beige-ink` | `#e8d3a2` / `#5a4214` | neutral |
+| `--alarm` | `#ff3346` | assassin, misses, lasers |
 
-Red is red and blue is blue everywhere: TV cards, badges, score plates, banners, the
-representative's phone theme. In greyscale the types still separate by shape and pattern
-(and partly by lightness):
+Contrast (WCAG AA), checked with a script: ink on ivory 16.9:1; white on `--red` 4.56:1;
+white on `--blue-panel` 5.7:1 and on `--blue-deep` 13.2:1; `--beige-ink` on beige 6.4:1;
+gold on night 11.6:1; `--muted` on midnight 9.7:1; ink on gold 11.1:1; result tags 7.9:1
+(Cracked), 9.8:1 (Alarm), 5.1:1 (Busted). White on `--blue` (3.9:1) and on chip gold
+(3.7:1) is used only for large display type (score plate names, chip numbers, card words).
 
-| Type | Badge glyph | Face pattern |
+Red is red and blue is blue everywhere: cards, badges, score plates, turn panels, bands,
+the representative's phone. In greyscale the types still separate by shape and pattern:
+
+| Type | Badge (gold rim) | Revealed face |
 | --- | --- | --- |
-| Red | ◆ diamond | diagonal hatch |
-| Blue | ● circle | dot grid |
-| Neutral | ○ ring | ruled lines |
-| Assassin | ✕ cross | hazard stripes |
+| Red | ◆ white diamond on a red **square** | red, stripes at 135° |
+| Blue | ● white dot on a blue **circle** | blue, stripes at 45° |
+| Neutral | ○ brown ring on beige | beige with ruled lines |
+| Assassin | ✕ white cross on black | black with red hazard border |
 
 The **badge** sits in the top-left corner of every card, revealed or not, on the TV, the
-mirrors and the phones: every human in the room sees the key, only the Machine guesses
-blind. On the TV it is about 2.6vh (28px at 1080p) so it reads from the sofa. A revealed card
-also flips to its stamped face. There is no separate key map; the sidebar ends with a
-one-line legend (◆ Red, ● Blue, ○ Neutral, ✕ Assassin).
+mirrors and the phones: every human sees the key, only the Machine guesses blind. On the TV
+it is 3.7vh (40px at 1080p). The sidebar ends with a two-by-two legend.
 
 ## Layout
 
 ```
-TV 1920x1080                                    rep phone 390x844
-+--------------------------------------------+   +----------------------+
-| <- All games  title  RED 8 left  BLUE 9 left |   | <- All games    Host |
-+------------------------------+-------------+   | [team plate + score] |
-|                              | TURN        |   | status: Your turn    |
-|   tray: 5x5 punch cards,     | (team       |   | board with badges    |
-|   a badge on every card      |  colour)    |   | (the key)            |
-|                              |-------------|   | last clue            |
-|                              | MACHINE     |   |----------------------|
-|                              | lamp        |   | dock: clue + Send    |
-|                              | readout     |   | or Approve / Reject  |
-|                              | picks       |   +----------------------+
-|                              |-------------|
-|                              | legend      |
-+------------------------------+-------------+
+TV 1920x1080                                        rep phone 390x844 (and 360x740)
++-------------------------------------------------+   +-----------------------+
+| <- All games  Codenames   (6)Red left  (9)Blue   |   | <- All games  Room ABC |
+|               vs The Machine     YOUR MOVE  Room |   | (team plate + chips)  |
++--------------------------------+----------------+   | status panel: team    |
+|  wood rim, gold edge           | BLUE PROPOSES  |   |  colour, envelope with|
+|  +--------------------------+  | [NO   bet (1)] |   |  the clue + gold chip |
+|  | felt: 5x5 ivory cards,   |  | waiting for Red|   | felt mini-board with  |
+|  | a badge on every card    |  | Approve|Reject |   |  badges (the key)     |
+|  |                          |  |----------------|   | last heist            |
+|  |                          |  | eye THE MACHINE|   |-----------------------|
+|  |                          |  | last heist +   |   | dock: clue + Send or  |
+|  +--------------------------+  | picks (Cracked)|   | APPROVE "NO" / Reject |
+|                                |----------------|   +-----------------------+
+|                                | legend         |
++--------------------------------+----------------+
 ```
 
-Left-aligned text everywhere except the big moments (banners, game over), which centre.
+The turn panel is in the colour of the team on the clock (or of the proposing team). The
+proposal sits on an ivory "envelope" with its number as a gold chip ("bet on 2 words").
+
+## The Machine's voice
+
+Short, smug, heist slang, in Outfit on the Machine's panel. Examples: "Deal me a clue,
+darlings. I hardly ever miss." / "“NO” for one? Darling, I already have a hunch." /
+"Casing the table…" / "This one. I'm sure of it." / "Cracked “WAVE”. Too easy." /
+"Alarm! “PIANO” wasn't yours." / "The assassin! Abort, abort!". Result tags: Cracked
+(own word), Alarm (neutral or the other team's), Busted (assassin).
 
 ## Motion rules
 
-- One orchestrated sequence per clue: lamp pulse (1.1s) then, for each pick, the reading
-  head scan (0.7s) and a 3D flip with lift (0.52s, perspective 900px, translateZ at the
-  midpoint), 1.25s apart (0.9s apart above 4 picks). Scores, the picks list and the turn
-  all wait for the flips, so the room sees the result card by card.
-- Turn change: a full-width band in the team colour sweeps across (1.4s).
-- Rejected clue: a short striped band, "Rejected by Blue" (1.6s).
-- Assassin: screen flash, hazard band and a shake (1.8s), then game over.
-- Win: the result plate stamps in, with confetti in the winner's colour and badge shape
-  (under 2s). Click anywhere to skip.
-- Counters (wins, words left) count to their new value and pop.
-- Buttons press to scale 0.96 for 90ms. The rep's phone vibrates on Send, on Approve and
-  Reject, and when it becomes their turn or a clue needs their approval.
-- Only `transform`, `opacity` and `filter` animate. Everything sits behind
-  `prefers-reduced-motion: no-preference`; with reduced motion the sequence is skipped and
-  every state change is instant.
+- One orchestrated sequence per clue: searchlights sweep and the eye narrows (1.1s); then
+  for each pick a beam locks on, the table irises in and the card lifts (0.7s), then a 3D
+  flip with lift (0.52s, perspective 900px, translateZ at the midpoint) with a foil glint
+  and the "PICK n" tag slapping on, 1.25s apart (0.9s above 4 picks). Scores, picks and
+  the turn wait for the flips, so the room sees the result card by card.
+- The eye: narrows while thinking, opens wide on lock-on, winks on a hit, widens with a
+  red iris, a shake and a red flash of its panel on a miss. It blinks now and then at rest.
+- Score plates: the words-left chip counts down; a chip slides off the plate for each
+  word found and a gold chip drops onto the "won" pill when a game is won.
+- Turn change: a dealer sweep. A skewed band in the team colour with gold edges slides
+  across while an ivory card with the team glyph is dealt in, spinning (1.5s).
+- Rejected clue: a gold band with hazard edges, "Rejected by Blue: “word”" (1.8s).
+- Assassin: red laser lines cross the screen, a red/black strobe, the table shakes and an
+  "Alarm / ASSASSIN" plate stamps in (1.9s), then game over.
+- Win: jackpot. Gold rays turn behind a team-coloured plate; a gold marquee plate drops
+  in ("Heist complete" when a team finds all its words, "Jackpot" when the other team hit
+  the assassin) with flashing bulbs; chips and team glyphs fall as confetti. Click
+  anywhere to skip; it closes by itself after 9s.
+- Buttons press to scale 0.97. The rep's phone vibrates on Send, Approve and Reject, and
+  when it becomes their turn or a clue needs their approval.
+- Everything sits behind `prefers-reduced-motion: no-preference`; with reduced motion the
+  reveal sequence is skipped, nothing moves and every state change is instant.
 
 ## Clue approval (game rule, shown in the UI)
 
-A representative's clue first shows as "Red proposes NO (2): waiting for Blue to approve".
-Blue's representative gets Approve and Reject on their phone: reject a clue that is too
-close to a word on the board (same root, or part of the word). A rejection keeps the turn
-and tells Red's representative to send a different word. The host can approve or reject
-from their controls. If the host typed the clue (fallback) and the other team has no
-connected representative, it plays at once: the host is the only judge in the room then.
-In every other case the clue waits until the other representative or the host decides.
+A representative's clue first shows as "Red proposes NO (bet on 1 word): waiting for Blue
+to approve". Blue's representative gets Approve and Reject on their phone: reject a clue
+that is too close to a word on the board (same root, or part of the word). A rejection
+keeps the turn and tells Red's representative to send a different word. The host can
+approve or reject from their controls. If the host typed the clue (fallback) and the other
+team has no connected representative, it plays at once: the host is the only judge in the
+room then. In every other case the clue waits until the other representative or the host
+decides.

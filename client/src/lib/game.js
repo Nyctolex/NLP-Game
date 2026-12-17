@@ -49,10 +49,3 @@ export function rejectedClue(state) {
   return r && state.board && r.turn === state.board.turnId && !state.board.ended && !pendingClue(state) ? r : null;
 }
 export const rejectedBy = (r) => (r.by === "host" ? "the host" : TEAM_NAME[r.by]);
-
-/** Punched-slot pattern for a word's card (stable per word): 14 columns, on/off. */
-export function holes(word) {
-  let h = 2166136261;
-  for (const ch of word) h = Math.imul(h ^ ch.charCodeAt(0), 16777619);
-  return Array.from({ length: 14 }, (_, i) => ((h >>> i) & 1) === 1 || ((h >>> (i + 14)) & 3) === 0);
-}

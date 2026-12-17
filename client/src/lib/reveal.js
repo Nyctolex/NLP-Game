@@ -1,5 +1,5 @@
 // The Machine's reveal sequence on the big screen: when a clue's guesses arrive while we
-// watch, the lamp "reads the board", then each pick is scanned and flipped one by one.
+// watch, searchlights sweep the table ("thinking"), then lock onto each pick before it flips.
 // Until the sequence is done the screens show a masked board (pending picks unrevealed,
 // the old turn, not yet ended), so scores, the turn and the result land card by card.
 import { useEffect, useRef, useState } from "react";

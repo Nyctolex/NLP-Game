@@ -13,8 +13,9 @@
     "deploy": "npm run build && wrangler deploy"
   },
   "dependencies": {
-    "@fontsource-variable/archivo": "5.3.1",
-    "@fontsource-variable/doto": "5.3.1",
+    "@fontsource-variable/outfit": "5.3.1",
+    "@fontsource/bebas-neue": "5.3.1",
+    "@fontsource/limelight": "5.3.1",
     "jose": "6.2.19",
     "qrcode-generator": "2.0.4",
     "react": "18.3.1",

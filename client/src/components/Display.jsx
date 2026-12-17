@@ -3,28 +3,46 @@ import Board from "./Board";
 import ClueForm from "./ClueForm";
 import JoinPanel from "./JoinPanel";
 import Modal, { Rules } from "./Modal";
-import { Lamp, TypeBadge, TypeIcon } from "./Icons";
+import { Chip, MachineEye, TypeBadge, TypeIcon } from "./Icons";
 import { AllGames, HostSignIn } from "./Nav";
 import { endReason, GAME_NAME, other, TYPE_LABEL, pendingClue, rejectedClue, TEAM_NAME, wordsLeft } from "../lib/game";
 import { useRevealSequence } from "../lib/reveal";
 import { useChange, useCountUp } from "../lib/motion";
+import { FitText } from "../lib/fit";
 
-/** One team's score plate: badge, name, games won (counts up) and words left. */
+/** Poker chips sliding off (a word was found) or stacking on (a game won) a score plate. */
+function useChipFly(value) {
+  const [fly, setFly] = useState(null);
+  useChange(value, (v, prev) => setFly({ key: `${v}:${Date.now()}`, dir: v < prev ? "off" : "on" }));
+  useEffect(() => {
+    if (!fly) return;
+    const t = setTimeout(() => setFly(null), 900);
+    return () => clearTimeout(t);
+  }, [fly]);
+  return fly;
+}
+
+/** One team's score plate: a chip with the words left (counts down), games won, "your move". */
 function TeamPlate({ team, wins, left, active }) {
   const w = useCountUp(wins);
   const l = useCountUp(left ?? 0);
+  const flyLeft = useChipFly(left ?? 0);
+  const flyWins = useChipFly(wins);
   return (
-    <div className={`plate pl-${team} ${active ? "active" : ""}`} aria-label={`${TEAM_NAME[team]}: ${wins} won, ${left ?? 0} words left`}>
-      <TypeBadge type={team} />
-      <span className="plate-name">{TEAM_NAME[team]}</span>
-      {left !== null && (
-        <span className="plate-left">
-          <b className={l.pop ? "pop" : ""}>{l.shown}</b> left
-        </span>
-      )}
+    <div className={`plate pl-${team} ${active ? "active" : ""}`} aria-label={`${TEAM_NAME[team]}: ${left ?? 0} words left, ${wins} won`}>
+      <span className="plate-chip">
+        <Chip tone={team} className={l.pop ? "pop" : ""}>{left !== null ? l.shown : <TypeIcon type={team} />}</Chip>
+        {flyLeft && <i key={flyLeft.key} className={`chip-fly pc-${team} ${flyLeft.dir}`} aria-hidden="true" />}
+      </span>
+      <span className="plate-name">
+        {TEAM_NAME[team]}
+        {left !== null && <small>left</small>}
+      </span>
       <span className="plate-wins" title="Games won">
         <b className={w.pop ? "pop" : ""}>{w.shown}</b> won
+        {flyWins && <i key={flyWins.key} className={`chip-fly pc-gold ${flyWins.dir}`} aria-hidden="true" />}
       </span>
+      {active && <span className="plate-move">Your move</span>}
     </div>
   );
 }
@@ -62,8 +80,9 @@ function TurnPanel({ state, view, send, lastError }) {
   if (b.ended) {
     return (
       <section className={`turn ended tc-${b.winner}`}>
+        <div className="turn-kicker">Heist over</div>
         <div className="turn-title">
-          <TypeIcon type={b.winner} /> {TEAM_NAME[b.winner]} wins
+          <TypeBadge type={b.winner} /> {TEAM_NAME[b.winner]} wins
         </div>
         <div className="turn-sub">{endReason(b)}</div>
         {state.you.host && (
@@ -81,15 +100,25 @@ function TurnPanel({ state, view, send, lastError }) {
     return (
       <section className={`turn pending tc-${p.team}`} aria-live="polite">
         <div className="turn-kicker">
-          <TypeIcon type={p.team} /> {TEAM_NAME[p.team]} proposes
+          <TypeBadge type={p.team} /> {TEAM_NAME[p.team]} proposes
         </div>
-        <div className="turn-clue">
-          <span>{p.word}</span>
-          <span className="num">{p.num}</span>
+        <div className="envelope">
+          <FitText className="env-word">{p.word}</FitText>
+          <span className="env-bet">
+            bet on
+            <br />
+            {p.num} word{p.num === 1 ? "" : "s"}
+          </span>
+          <Chip tone="gold" className="env-chip">
+            {p.num}
+          </Chip>
         </div>
-        <div className="turn-sub">
-          Waiting for {TEAM_NAME[judge]} to approve.
-          {!judgeRep?.connected && ` ${TEAM_NAME[judge]} has no representative online: the host decides.`}
+        <div className="turn-wait">
+          <TypeBadge type={judge} />
+          <span>
+            Waiting for {TEAM_NAME[judge]} to approve
+            {!judgeRep?.connected && <small> {TEAM_NAME[judge]} has no representative online: the host decides.</small>}
+          </span>
         </div>
         {state.you.host && <JudgeButtons state={state} send={send} />}
       </section>
@@ -101,7 +130,7 @@ function TurnPanel({ state, view, send, lastError }) {
   return (
     <section className={`turn tc-${b.turn}`} aria-live="polite">
       <div className="turn-title">
-        <TypeIcon type={b.turn} /> {TEAM_NAME[b.turn]}'s turn
+        <TypeBadge type={b.turn} /> {TEAM_NAME[b.turn]}'s turn
       </div>
       {rej && (
         <div className="turn-rejected">
@@ -110,7 +139,7 @@ function TurnPanel({ state, view, send, lastError }) {
       )}
       <div className="turn-sub">
         {b.revealing
-          ? "The Machine is guessing…"
+          ? "The Machine is cracking the table…"
           : repOnline
             ? `Waiting for ${rep.name || `${TEAM_NAME[b.turn]}'s representative`} to send a clue.`
             : rep
@@ -124,58 +153,75 @@ function TurnPanel({ state, view, send, lastError }) {
   );
 }
 
-/** The Machine: indicator lamp, what it is doing, the clue readout and its picks. */
+/** The Machine's line and its eye's mood, from what is happening right now. */
+function machineMood(state, b, seq) {
+  const clues = b?.clues ?? [];
+  const last = clues[clues.length - 1];
+  const pending = pendingClue(state);
+  const type = (w) => b.cards.find((c) => c.w === w)?.type;
+  if (seq.thinking) return { mood: "narrow", says: `“${(last?.word ?? "").toUpperCase()}” for ${last?.num ?? ""}. Casing the table…` };
+  if (b?.revealing) {
+    if (seq.scanning >= 0) return { mood: "wide", says: seq.scanning === 0 ? "This one. I'm sure of it." : "And next… this one." };
+    const w = last?.guesses[seq.flipped - 1];
+    const t = w && type(w);
+    if (t === "bomb") return { mood: "alarm", says: "The assassin! Abort, abort!" };
+    if (t === last?.team) return { mood: "wink", says: `Cracked “${w}”. Too easy.` };
+    return { mood: "alarm", says: `Alarm! “${w}” wasn't yours.` };
+  }
+  if (b?.ended) return { mood: "sly", says: "Heist over. Same table tomorrow, darlings?" };
+  if (pending) return { mood: "sly", says: `“${pending.word.toUpperCase()}” for ${pending.num === 1 ? "one" : pending.num}? Darling, I already have a hunch.` };
+  if (last) return { mood: "sly", says: `Done. ${TEAM_NAME[b.turn]}, deal me your clue.` };
+  return { mood: "sly", says: "Deal me a clue, darlings. I hardly ever miss." };
+}
+
+/** The Machine: its eye, what it says, the last heist (clue + picks) and earlier clues. */
 function MachinePanel({ state, view, seq }) {
   const b = view;
   const clues = b?.clues ?? [];
   const last = clues[clues.length - 1];
   const type = (w) => b.cards.find((c) => c.w === w)?.type;
-  const pending = pendingClue(state);
-  let says = "Waiting for the first clue.";
-  let lamp = "idle";
-  if (seq.thinking) [says, lamp] = ["Reading the board…", "busy"];
-  else if (b?.revealing) [says, lamp] = [`Picked ${seq.flipped} of ${seq.n}`, "busy"];
-  else if (b?.ended) says = "Board over.";
-  else if (pending) [says, lamp] = ["A clue is waiting for approval.", "wait"];
-  else if (last) says = `Done. Over to ${TEAM_NAME[b.turn]}.`;
+  const { mood, says } = machineMood(state, b, seq);
   const slots = b?.revealing ? seq.n - seq.flipped : 0;
+  const busy = !!b?.revealing;
 
   return (
-    <section className={`machine ${lamp === "busy" ? "busy" : ""}`} aria-live="polite">
+    <section className={`machine ${busy ? "busy" : ""} m-${mood}`} aria-live="polite">
       <header className="machine-head">
-        <Lamp state={lamp} />
-        <div>
+        <MachineEye mood={mood} key={mood === "alarm" ? `a${seq.flipped}` : "eye"} />
+        <div className="machine-text">
           <div className="machine-name">The Machine</div>
           <div className="machine-says">{says}</div>
         </div>
       </header>
       {last ? (
         <>
-          <div className={`readout rc-${last.team}`}>
-            <span className="readout-team">
-              <TypeIcon type={last.team} /> {TEAM_NAME[last.team]}'s clue
-            </span>
-            <span className="readout-word">
-              {last.word}
-              <span className="readout-num">{last.num}</span>
-            </span>
+          <div className={`heist-label rc-${last.team}`}>
+            Last heist: {TEAM_NAME[last.team]}'s clue <b>“{last.word}”</b> <Chip tone={last.team}>{last.num}</Chip>
           </div>
-          <ol className="picks" aria-label="The Machine picked">
-            {last.guesses.map((w) => (
-              <li key={w} className={`pick pk-${type(w)}`}>
-                <TypeBadge type={type(w)} />
-                <span>{w}</span>
-              </li>
-            ))}
+          <ol className={`picks ${last.guesses.length + slots > 4 ? "many" : ""}`} aria-label="The Machine picked">
+            {last.guesses.map((w, i) => {
+              const t = type(w);
+              return (
+                <li key={w} className={`pick pk-${t}`}>
+                  <span className="pick-i">{i + 1}</span>
+                  <TypeBadge type={t} />
+                  <span className="pick-w">{w}</span>
+                  <span className={`pick-r ${t === last.team ? "ok" : t === "bomb" ? "boom" : "bad"}`}>
+                    {t === last.team ? "Cracked" : t === "bomb" ? "Busted" : "Alarm"}
+                  </span>
+                </li>
+              );
+            })}
             {Array.from({ length: slots }, (_, i) => (
               <li key={`s${i}`} className={`pick slot ${i === 0 && seq.scanning >= 0 ? "reading" : ""}`} aria-hidden="true">
-                <span />
+                <span className="pick-i">{last.guesses.length + i + 1}</span>
+                <span className="slot-bar" />
               </li>
             ))}
           </ol>
         </>
       ) : (
-        <div className="readout empty">No clue yet</div>
+        <div className="heist-label empty">No heist yet. The first clue opens the table.</div>
       )}
       {clues.length > 1 && (
         <ol className="history" aria-label="Earlier clues">
@@ -184,7 +230,7 @@ function MachinePanel({ state, view, seq }) {
             .reverse()
             .map((c) => (
               <li key={c.at + c.word}>
-                <TypeIcon type={c.team} className={`ink-${c.team}`} />
+                <TypeBadge type={c.team} />
                 <b>{c.word}</b> {c.num}
                 <span className="history-picks">
                   {c.guesses.map((w) => (
@@ -212,9 +258,9 @@ export function Legend() {
   );
 }
 
-const CONFETTI = Array.from({ length: 34 }, (_, i) => i);
+const CONFETTI = Array.from({ length: 40 }, (_, i) => i);
 
-/** Game over: the winner's plate stamps in, confetti in their colour and shape. */
+/** Game over: the jackpot. A gold marquee plate, chips and confetti in the winner's colour. */
 function GameOver({ state, board, onClose, send }) {
   const w = board.winner;
   const bomb = board.cards.some((c) => c.type === "bomb" && c.revealed);
@@ -229,20 +275,31 @@ function GameOver({ state, board, onClose, send }) {
   }, [onClose]);
   return (
     <div className={`gameover go-${w}`} onClick={onClose} role="dialog" aria-label={`${TEAM_NAME[w]} wins`}>
+      <div className="go-rays" aria-hidden="true" />
       <div className="confetti" aria-hidden="true">
         {CONFETTI.map((i) => (
-          <i key={i} style={{ "--x": `${(i * 37) % 100}%`, "--d": `${(i % 7) * 70}ms`, "--r": `${(i * 53) % 360}deg`, "--s": `${0.7 + ((i * 13) % 6) / 10}` }}>
-            <TypeIcon type={w} />
+          <i
+            key={i}
+            className={i % 3 === 0 ? "cf-chip" : ""}
+            style={{ "--x": `${(i * 37) % 100}%`, "--d": `${(i % 8) * 80}ms`, "--r": `${(i * 53) % 360}deg`, "--s": `${0.7 + ((i * 13) % 6) / 10}` }}
+          >
+            {i % 3 === 0 ? <Chip tone={i % 2 ? w : "gold"} /> : <TypeIcon type={w} />}
           </i>
         ))}
       </div>
       <div className={`go-plate ${bomb ? "by-bomb" : ""}`} onClick={(e) => e.stopPropagation()}>
-        <TypeIcon type={w} className="go-icon" />
-        <div className="go-title">{TEAM_NAME[w]} wins</div>
+        <div className="go-marquee">{bomb ? "Jackpot" : "Heist complete"}</div>
+        <div className="go-title">
+          <TypeBadge type={w} /> {TEAM_NAME[w]} wins
+        </div>
         <div className="go-reason">{endReason(board)}</div>
         <div className="go-score">
-          <span className="ink-red">Red {state.scores.red}</span>
-          <span className="ink-blue">Blue {state.scores.blue}</span>
+          <span className="gs-red">
+            <Chip tone="red">{state.scores.red}</Chip> Red
+          </span>
+          <span className="gs-blue">
+            <Chip tone="blue">{state.scores.blue}</Chip> Blue
+          </span>
         </div>
         <div className="go-actions">
           {state.you.host && (
@@ -312,7 +369,8 @@ export default function Display({ code, room, onPhoneView }) {
       <header className="topbar">
         <AllGames live />
         <div className="brand">
-          Codenames <span>vs The Machine</span>
+          <span className="brand-name">Codenames</span>
+          <span className="brand-sub">vs The Machine</span>
         </div>
         {state && <Scores state={state} board={view} />}
         <button
@@ -382,8 +440,12 @@ export default function Display({ code, room, onPhoneView }) {
 
       {banner?.kind === "turn" && (
         <div className={`band band-turn bt-${banner.team}`} key={banner.key} role="status">
-          <span>
-            <TypeIcon type={banner.team} /> {TEAM_NAME[banner.team]}'s turn
+          <span className="band-card" aria-hidden="true">
+            <TypeIcon type={banner.team} />
+          </span>
+          <span className="band-text">
+            <small>Place your bets</small>
+            {TEAM_NAME[banner.team]}'s turn
           </span>
         </div>
       )}
@@ -396,8 +458,16 @@ export default function Display({ code, room, onPhoneView }) {
       )}
       {hit && (
         <div className="assassin-hit" role="status">
+          <span className="lasers" aria-hidden="true">
+            {[0, 1, 2, 3, 4, 5].map((i) => (
+              <i key={i} style={{ "--l": i }} />
+            ))}
+          </span>
           <span className="assassin-word">
-            <TypeIcon type="bomb" /> Assassin
+            <small>Alarm</small>
+            <span>
+              <TypeIcon type="bomb" /> Assassin
+            </span>
           </span>
         </div>
       )}

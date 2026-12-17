@@ -1,7 +1,6 @@
 import React, { useState } from "react";
 import { AllGames } from "./Nav";
-import { Lamp, TypeBadge } from "./Icons";
-import { holes } from "../lib/game";
+import { Chip, MachineEye, TypeBadge, TypeIcon } from "./Icons";
 
 const DEMO = [
   { w: "desert", pick: false, type: "neutral" },
@@ -17,36 +16,38 @@ function MachineDemo() {
   return (
     <figure className="demo" aria-label="Example: for the clue ocean, 2, the Machine flips wave and ship.">
       <div className="demo-head" aria-hidden="true">
-        <Lamp state="demo" />
-        <span className="demo-readout">
-          <span className="demo-type">ocean</span>
-          <span className="demo-num">2</span>
-        </span>
+        <MachineEye mood="sly" className="demo-eye" />
+        <div className="envelope demo-env">
+          <span className="env-word demo-type">ocean</span>
+          <Chip tone="gold" className="env-chip demo-num">
+            2
+          </Chip>
+        </div>
       </div>
-      <div className="demo-tray keyed" aria-hidden="true">
-        {DEMO.map((c) => (
-          <div key={c.w} className={`card demo-card ${c.pick !== false ? `demo-pick t-${c.type}` : "is-hidden"}`} style={{ "--k": c.pick === false ? 0 : c.pick }}>
-            <span className="card-inner">
-              <span className="face front">
-                <TypeBadge type={c.type} />
-                <span className="holes">
-                  {holes(c.w).map((on, j) => (
-                    <i key={j} className={on ? "on" : ""} />
-                  ))}
+      <div className="demo-felt" aria-hidden="true">
+        <div className="demo-tray keyed">
+          {DEMO.map((c) => (
+            <div key={c.w} className={`card demo-card ${c.pick !== false ? `demo-pick t-${c.type}` : "is-hidden"}`} style={{ "--k": c.pick === false ? 0 : c.pick }}>
+              <span className="card-inner">
+                <span className="face front">
+                  <TypeBadge type={c.type} />
+                  <span className="fit card-word">{c.w}</span>
                 </span>
-                <span className="card-word">{c.w}</span>
-              </span>
-              {c.pick !== false && (
-                <span className="face back">
-                  <span className="stamp">
+                {c.pick !== false && (
+                  <span className="face back">
+                    <TypeIcon type={c.type} className="mark" />
                     <TypeBadge type={c.type} />
+                    <span className="card-tag">Pick {c.pick + 1}</span>
+                    <span className="fit card-word">{c.w}</span>
                   </span>
-                  <span className="card-word">{c.w}</span>
-                </span>
-              )}
-            </span>
-          </div>
-        ))}
+                )}
+              </span>
+            </div>
+          ))}
+          <span className="searchlight demo-light" aria-hidden="true">
+            <i />
+          </span>
+        </div>
       </div>
     </figure>
   );
@@ -75,11 +76,12 @@ export default function Landing() {
         <section className="hero">
           <div className="hero-copy">
             <h1 className="title">
-              Codenames <span>vs The Machine</span>
+              <span className="title-name">Codenames</span>
+              <span className="title-sub">vs The Machine</span>
             </h1>
             <p className="lead">
               Give the Machine a one-word clue and a number. It flips the cards closest in meaning, using word vectors. Beat the
-              Machine to all of your team's words, and keep it off the assassin.
+              other team to all of your words, and keep the Machine off the assassin.
             </p>
             <div className="landing-actions">
               <a className="btn big" href="/host/codenames">
