@@ -330,6 +330,7 @@ export default function Display({ code, room, onPhoneView }) {
   const bothReps = !!(state?.reps?.red && state?.reps?.blue);
   const started = !!board?.clues.length;
   const [joinOpen, setJoinOpen] = useState(null); // null = automatic
+  const [hostOpen, setHostOpen] = useState(false); // host buttons start collapsed
   const showJoin = host && (joinOpen ?? !(bothReps || started));
 
   // Big moments: turn band, rejection band, assassin hit, game over.
@@ -383,35 +384,37 @@ export default function Display({ code, room, onPhoneView }) {
           Room <b>{code}</b>
         </button>
         {host && (
-          <div className="topbar-actions">
-            <button className="btn ghost small" type="button" onClick={() => setJoinOpen(!showJoin)}>
-              {showJoin ? "Hide codes" : "Join codes"}
+          <div className={`topbar-actions ${hostOpen ? "open" : ""}`}>
+            <button className="btn ghost small host-toggle-tv" type="button" aria-expanded={hostOpen} aria-controls="tv-host-actions" onClick={() => setHostOpen(!hostOpen)}>
+              Host controls <span className="host-chev" aria-hidden="true">▾</span>
             </button>
-            <button className="btn ghost small" type="button" onClick={() => setRules(true)}>
-              Tutorial
-            </button>
-            {onPhoneView && (
-              <button className="btn ghost small" type="button" onClick={onPhoneView}>
-                Phone view
-              </button>
-            )}
-            <button className="btn small" type="button" onClick={() => send({ t: "new-board" })}>
-              New game
-            </button>
-            <details className="menu">
-              <summary className="btn ghost small" aria-label="More host controls">
-                ⋯
-              </summary>
-              <div className="menu-items">
-                <button type="button" onClick={() => confirm("Reset the scores to 0 and deal a new board?") && send({ t: "reset" })}>
+            {hostOpen && (
+              <div className="host-actions" id="tv-host-actions">
+                <button className="btn ghost small" type="button" onClick={() => setJoinOpen(!showJoin)}>
+                  {showJoin ? "Hide codes" : "Join codes"}
+                </button>
+                <button className="btn ghost small" type="button" onClick={() => setRules(true)}>
+                  Tutorial
+                </button>
+                {onPhoneView && (
+                  <button className="btn ghost small" type="button" onClick={onPhoneView}>
+                    Phone view
+                  </button>
+                )}
+                <button className="btn small" type="button" onClick={() => send({ t: "new-board" })}>
+                  New game
+                </button>
+                <button className="btn ghost small" type="button" onClick={() => confirm("Reset the scores to 0 and deal a new board?") && send({ t: "reset" })}>
                   Reset scores
                 </button>
-                <a href="/codenames/">Leave (the room stays open; it closes 15 min after everyone leaves)</a>
-                <button type="button" className="danger" onClick={() => confirm(`End room ${code} now? Every screen showing it will close.`) && room.endRoom()}>
+                <a className="btn ghost small" href="/codenames/" title="The room stays open; it closes 15 min after everyone leaves">
+                  Leave
+                </a>
+                <button className="btn danger small" type="button" onClick={() => confirm(`End room ${code} now? Every screen showing it will close.`) && room.endRoom()}>
                   End room
                 </button>
               </div>
-            </details>
+            )}
           </div>
         )}
       </header>
